@@ -129,12 +129,8 @@ export default function DisplayPage() {
   const actionPending = captureQueued || (!!currentAction && !currentAction.error);
   const collectionTarget = scanStatus?.captureControl?.target ?? scanStatus?.collectionTarget ??
     (snapshot?.phase === "collecting" && (!scanStatus || scanStatus.collection) ? "statement" : undefined);
-  // After resume the scanner keeps the last solved snapshot until the next
-  // recognition. Its statement control already belongs to the next question.
-  const awaitingNext = snapshot?.phase === "solved" && !scanStatus?.hold && collectionTarget === "statement";
-  const visibleSnapshot = awaitingNext ? null : snapshot;
-  const stage = visibleSnapshot?.phase === "collecting" ? collectionTarget === "editor" ? "editor" : "statement"
-    : visibleSnapshot?.phase ?? "statement";
+  const stage = snapshot?.phase === "collecting" ? collectionTarget === "editor" ? "editor" : "statement"
+    : snapshot?.phase ?? "statement";
   const legacyEditor = snapshot?.editorPreview ?? snapshot?.editor?.template;
   const legacyCode = snapshot?.editorRows === undefined ? legacyEditor : undefined;
   const rawStatement = snapshot?.statement ?? "";
@@ -222,11 +218,11 @@ export default function DisplayPage() {
                 {answerError && <p role="alert">{answerError}</p>}
               </div>}
             <CapturePanes key={JSON.stringify([snapshot?.kind, snapshot?.title])}
-              stage={stage} title={visibleSnapshot?.title} statement={awaitingNext ? "" : statement} statementPhoto={visibleSnapshot?.statementPhoto}
-              editorPhoto={visibleSnapshot?.editorPhoto} rows={visibleSnapshot?.editorRows} legacyCode={awaitingNext ? undefined : legacyCode}
+              stage={stage} title={snapshot?.title} statement={statement} statementPhoto={snapshot?.statementPhoto}
+              editorPhoto={snapshot?.editorPhoto} rows={snapshot?.editorRows} legacyCode={legacyCode}
               collectingEditor={collectionTarget === "editor" && snapshot?.phase === "collecting"}
-              choice={!!visibleSnapshot && visibleSnapshot.kind !== "algorithm"}
-              answer={visibleSnapshot?.phase === "solved" ? visibleSnapshot.kind === "algorithm" ? visibleSnapshot.code : visibleSnapshot.selectedOptions.join("、") : undefined}
+              choice={!!snapshot && snapshot.kind !== "algorithm"}
+              answer={snapshot?.phase === "solved" ? snapshot.kind === "algorithm" ? snapshot.code : snapshot.selectedOptions.join("、") : undefined}
               onCopy={() => void copyCode()} copyMessage={copyMessage} />
           </section>
         )}

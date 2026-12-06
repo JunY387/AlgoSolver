@@ -107,10 +107,10 @@ export default function Home() {
   const workflowMessage = voiceBusy
     ? session.running ? "正在播放 AI 语音，扫描已暂停。" : "正在播放 AI 语音。"
     : session.running ? "正在解题，扫描已暂停。" : "正在完成已识别的题目。";
-  const resumingScan = session.running && !historySelection && !session.hold && currentEntry?.phase === "solved";
-  const split = !sharing.paired && !resumingScan && (!!session.entries.length || ended);
+  const split = !sharing.paired && (!!viewedEntry || ended);
+  const showingHeldAnswer = !!session.hold || !!historySelection || ended;
   const focusedEntry = split && viewedEntry && !isChoiceKind(viewedEntry.problem.kind) &&
-    (viewedEntry.phase === "solving" || viewedEntry.phase === "solved") ? viewedEntry : undefined;
+    (viewedEntry.phase === "solving" || (viewedEntry.phase === "solved" && showingHeldAnswer)) ? viewedEntry : undefined;
   const focusedAnswer = focusedEntry?.answer;
   const solvedEntries = session.entries.filter(entry => entry.phase === "solved" && entry.answer);
   const sessionHistory = ended ? solvedEntries : solvedEntries.filter(entry => entry.id !== session.currentId);

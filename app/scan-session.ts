@@ -10,7 +10,7 @@ import { collectEditorPage, editorCoverage, editorTemplate, readEditorRows, star
 import type { CaptureControl, CaptureRequest, ManualCaptureRequest } from "./display-snapshot";
 import type { EditorCollection } from "./editor-collection";
 import type { AnswerEditor, EditorCoverage, EditorInfo } from "./editor-template";
-import { continuesQuestion, finalizeStatementTranscript, hasFragment, mergeStatementTranscript, plainTitle, questionSections, sameQuestionHeading, sameQuestionNumber } from "./question-collection";
+import { continuesQuestion, finalizeStatementTranscript, hasFragment, mergeStatementTranscript, questionSections, sameQuestionHeading, sameQuestionNumber } from "./question-collection";
 import type { QuestionSections } from "./question-collection";
 import { answerHoldMs, collectionMessage, dueCollectionRetry, recordCollectionFrame, restoreCollectionWindow, startCollectionWindow } from "./long-scan";
 import type { AnswerHold, CollectionProgress } from "./long-scan";
@@ -47,6 +47,7 @@ type Recognition = {
   options: ChoiceOption[];
   number: string;
   title: string;
+  titleSource?: "statement";
   identity: string;
   statement: string;
   summary: string;
@@ -223,6 +224,7 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
     const run = activeRun.current;
     if (!run?.running || run.hold?.id !== holdId) return;
     run.hold = undefined;
+    run.currentId = null;
     run.message = run.blockedKey ? "请设置 OpenAI 密钥后继续。" : "已继续检测。请对准下一题。";
     publish(run);
   }
@@ -319,7 +321,8 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
     try {
       if (!run.key) throw new Error("请设置 OpenAI 密钥后重试。");
       const value = await analyzeRequest("/api/solve-recognized", run.key, {
-        number, title, statement: transcript, summary, kind, options, template: sections.template || undefined, editor,
+        number, title, titleSource: entry.problem.titleSource, statement: transcript, summary, kind, options,
+        template: sections.template || undefined, editor,
         allowPartial: entry.partialAnswer || undefined,
       }, controller.signal);
       if (activeRun.current !== run || controller.signal.aborted) return;
@@ -611,18 +614,19 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
   async function acceptRecognition(run: Run, recognition: Recognition, manual: boolean, attachToCurrent: boolean,
     beginRecording: () => void, review: Review): Promise<FrameOutcome> {
     const current = run.currentId ? run.entries.get(run.currentId) : undefined;
-    const hasHeading = !!(recognition.number || plainTitle(recognition.title));
-    let found = hasHeading ? knownEntry(run, recognition) : undefined;
+    const hasOpening = !!recognition.identity && !!recognition.title.trim();
+    let found = hasOpening ? knownEntry(run, recognition) : undefined;
     const canAttachToCurrent = current && (current.phase === "collecting" || current.needsMore);
 
     if (attachToCurrent) {
       if (!canAttachToCurrent) return "ignored";
-      if (recognition.kind !== "algorithm" || (hasHeading && current.id !== found?.id)) {
+      const samePrintedHeading = !recognition.titleSource && !current.problem.titleSource && sameQuestionHeading(current.problem, recognition);
+      if (recognition.kind !== "algorithm" || (hasOpening && current.id !== found?.id && !samePrintedHeading)) {
         run.message = "画面显示了另一道题。请用「手动扫描题面」切换题目。";
         return "ignored";
       }
       found = current;
-    } else if (!hasHeading) {
+    } else if (!hasOpening) {
       const accepted = current && canAttachToCurrent
         ? [{ ...current.problem, statement: current.statementTranscript }, ...(run.fragments.get(current.id) ?? [])] : undefined;
       if (accepted && recognition.kind === "algorithm" &&
@@ -631,17 +635,19 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
       } else {
         run.message = accepted
           ? "无法确认这页属于本题。请保留上一页的几行，或点「补拍到本题」。"
-          : "请先扫描包含标题的题目开头。";
+          : "请对准题干开头重新扫描，题号可以不入镜。";
         return "ignored";
       }
     }
 
-    if (!found && !plainTitle(recognition.title)) {
-      run.message = "请扫描包含标题的题目开头。";
-      return "ignored";
+    if (found?.problem.titleSource === "statement" && hasOpening && recognition.titleSource !== "statement") {
+      found = { ...found, problem: { ...found.problem, number: recognition.number, title: recognition.title,
+        titleSource: undefined, identity: recognition.identity },
+        answer: found.answer && { ...found.answer, title: recognition.title } };
+      run.entries.set(found.id, found);
     }
 
-    const entry: ScanEntry = found ?? { id: scanEntryId(recognition), historyId: crypto.randomUUID(), savedAt: Date.now(), historyVersion: 0,
+    const entry: ScanEntry = found ?? { id: crypto.randomUUID(), historyId: crypto.randomUUID(), savedAt: Date.now(), historyVersion: 0,
       problem: recognition, phase: "collecting",
       statementTranscript: recognition.kind === "algorithm" ? mergeStatementTranscript("", recognition.statement) : recognition.statement };
     let baseline = entry.statementTranscript;
@@ -754,7 +760,7 @@ function finalizeEntryStatement(entry: ScanEntry): ScanEntry {
 function problemFromFullFrame(previous: Recognition, observed: Recognition): Recognition {
   const keepTemplate = !observed.sections.template && observed.editor?.coverage !== "complete";
   return { ...observed, status: "detected", continuation: "none", missing: [],
-    title: previous.title, identity: previous.identity, number: previous.number || observed.number,
+    title: previous.title, titleSource: previous.titleSource, identity: previous.identity, number: previous.number || observed.number,
     summary: observed.summary || previous.summary,
     sections: { ...observed.sections, template: keepTemplate ? previous.sections.template : observed.sections.template },
     editor: keepTemplate && previous.editor?.coverage === "complete" ? previous.editor : observed.editor ?? previous.editor,
@@ -786,29 +792,33 @@ function release(run: Run) {
 }
 
 function knownEntry(run: Run, problem: Recognition) {
-  if (problem.kind !== "algorithm") {
-    const exact = run.entries.get(scanEntryId(problem));
-    if (exact) return exact;
-    return Array.from(run.entries.values()).find(entry => {
-      const existing = entry.problem;
+  return Array.from(run.entries.values()).reverse().find(entry => {
+    const existing = entry.problem;
+    const bothNumbered = !!existing.number && !!problem.number;
+    if (existing.kind !== problem.kind || (bothNumbered && !sameQuestionNumber(existing.number, problem.number))) return false;
+    if (problem.kind !== "algorithm") {
       const sameOptions = existing.options.length === problem.options.length && existing.options.every((o,i) =>
         o.label === problem.options[i].label && questionText(o.text) === questionText(problem.options[i].text));
-      const bothNumbered = !!existing.number && !!problem.number;
-      if (existing.kind !== problem.kind || (bothNumbered && !sameQuestionNumber(existing.number, problem.number))) return false;
       if (sameOptions && questionText(existing.statement) === questionText(problem.statement)) return true;
       const stem = (s: string) => questionText(s.split(/(?:^|\n)\s*A[.、:：)）]\s*/u)[0]);
       return bothNumbered && sameQuestionHeading(existing, problem) &&
         (sameOptions || (!!stem(existing.statement) && stem(existing.statement) === stem(problem.statement)));
-    });
-  }
-  return Array.from(run.entries.values()).find(entry =>
-    entry.problem.kind === "algorithm" && sameQuestionHeading(entry.problem, problem));
-}
-
-function scanEntryId(problem: Recognition) {
-  if (problem.kind === "algorithm") return `algorithm:${problem.number}:${plainTitle(problem.title)}`;
-  const key = `${problem.kind}:${problem.identity}`;
-  return isChoiceKind(problem.kind) && problem.number ? `${key}:${problem.number}` : key;
+    }
+    const sameTitle = sameQuestionHeading(existing, problem);
+    if (bothNumbered) return sameTitle;
+    if (!sameTitle && existing.titleSource !== "statement" && problem.titleSource !== "statement") return false;
+    const body = questionText(problem.statement);
+    if (!body) return false;
+    const accepted = [{ ...existing, statement: entry.statementTranscript }, ...(run.fragments.get(entry.id) ?? [])];
+    if (accepted.some(fragment => questionText(fragment.statement) === body)) return true;
+    // A shared title or introductory line can occur on two different unnumbered questions.
+    if (existing.status === "detected" && problem.status === "detected") return false;
+    if (hasFragment(accepted, problem)) return true;
+    if (entry.id !== run.currentId || (entry.phase !== "collecting" && !entry.needsMore)) return false;
+    if (accepted.some(fragment => !!fragment.statement.trim() && hasFragment([problem], fragment))) return true;
+    return (problem.continuation === "before" || problem.continuation === "both") &&
+      ((sameTitle && !existing.titleSource && !problem.titleSource) || continuesQuestion(accepted, problem));
+  });
 }
 
 function questionText(value: string) {

@@ -573,7 +573,8 @@ export function finalizeStatementTranscript(statement: string) {
 
 export function hasFragment(fragments: Fragment[], candidate: Fragment) {
   const accepted = fragments.flatMap(statementParts).map(passageKey);
-  return statementParts(candidate).map(passageKey).every(part => accepted.some(source => containsPassage(source, part)));
+  const passages = statementParts(candidate).map(passageKey);
+  return passages.length > 0 && passages.every(part => accepted.some(source => containsPassage(source, part)));
 }
 
 function overlapLines(fragment: Fragment) {
