@@ -1,8 +1,9 @@
-import { useId, useLayoutEffect, useRef } from "react";
+import { useId, useLayoutEffect, useMemo, useRef } from "react";
 import type { CSSProperties } from "react";
 import { Volume2 } from "lucide-react";
 import { codeLines } from "./spoken-code";
-import GuidedCode from "./guided-code";
+import GuidedCode, { GuidedLineContent } from "./guided-code";
+import { highlightPythonLines } from "./python-highlighting";
 
 type CodeLineReaderProps = {
   code: string;
@@ -18,6 +19,7 @@ export default function CodeLineReader({ code, activeLine, onReadLine }: CodeLin
   const readerId = useId();
   const activeRow = useRef<HTMLButtonElement>(null);
   const interactive = onReadLine !== undefined;
+  const highlighted = useMemo(() => interactive ? highlightPythonLines(code) : [], [code, interactive]);
   const lines = codeLines(code);
   const widths = lines.map(line => line.replace(/\t/g, "    ").replace(/[\u3000-\u9fff\uf900-\ufaff\uff01-\uff60]/g, "xx").length);
   const lineSizing = {
@@ -36,7 +38,7 @@ export default function CodeLineReader({ code, activeLine, onReadLine }: CodeLin
     return () => window.removeEventListener("resize", reveal);
   }, [activeLine, code, interactive]);
 
-  if (!onReadLine) return <pre style={lineSizing} tabIndex={0}><GuidedCode text={code} /></pre>;
+  if (!onReadLine) return <pre style={lineSizing} tabIndex={0}><GuidedCode text={code} highlight /></pre>;
 
   return (
     <>
@@ -58,7 +60,7 @@ export default function CodeLineReader({ code, activeLine, onReadLine }: CodeLin
                   onClick={() => onReadLine(line)}
                 >
                   <span className="code-line-number" aria-hidden="true">{line}</span>
-                  <GuidedCode id={textId} text={text} />
+                  <code id={textId} className="guided-code python-code"><GuidedLineContent line={highlighted[index]} /></code>
                 </button>
               </li>
             );

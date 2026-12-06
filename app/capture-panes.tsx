@@ -1,11 +1,11 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import type { ReactNode } from "react";
 import type { EditorRow } from "./editor-collection";
 import EditorLines from "./editor-lines";
 import GuidedCode from "./guided-code";
-import { pythonIndentNotice } from "./python-template-guard";
+import AnswerPanel from "./display/answer-panel";
 import FitColumns from "./display/fit-columns";
 import "./display/single-screen.css";
 
@@ -15,10 +15,9 @@ type PaneProps = {
   photoLabel?: string;
   contentKey: string;
   children: ReactNode;
-  action?: ReactNode;
 };
 
-function Pane({ label, photo, photoLabel, contentKey, children, action }: PaneProps) {
+function Pane({ label, photo, photoLabel, contentKey, children }: PaneProps) {
   const [showPhoto, setShowPhoto] = useState(false);
   const visiblePhoto = showPhoto && !!photo;
   return (
@@ -27,7 +26,6 @@ function Pane({ label, photo, photoLabel, contentKey, children, action }: PanePr
         <h2>{label}</h2>
         {photo && <button type="button" className="button secondary compact" aria-expanded={visiblePhoto}
           onClick={() => setShowPhoto(!showPhoto)}>{visiblePhoto ? "收起原图" : "查看原图"}</button>}
-        {action}
       </div>
       {visiblePhoto && <div className="display-source-photo"><img src={photo} alt={photoLabel} /></div>}
       <FitColumns contentKey={contentKey}>{children}</FitColumns>
@@ -36,6 +34,7 @@ function Pane({ label, photo, photoLabel, contentKey, children, action }: PanePr
 }
 
 type CapturePanesProps = {
+  stage?: "statement" | "editor" | "solving" | "solved" | "failed";
   title?: string;
   statement?: string;
   statementPhoto?: string;
@@ -49,17 +48,18 @@ type CapturePanesProps = {
   copyMessage?: string;
 };
 
-export default function CapturePanes({ title, statement, statementPhoto, editorPhoto, rows = [], legacyCode,
+export default function CapturePanes({ stage, title, statement, statementPhoto, editorPhoto, rows = [], legacyCode,
   collectingEditor, answer, choice, onCopy, copyMessage }: CapturePanesProps) {
-  const showAnswer = answer !== undefined || choice;
-  const indentNotice = useMemo(() => answer && !choice ? pythonIndentNotice(answer) : "", [answer, choice]);
+  const currentStage = stage ?? (answer !== undefined ? "solved" : collectingEditor ? "editor" : "statement");
+  if (currentStage === "solved" && !choice && answer !== undefined) {
+    return <AnswerPanel code={answer} onCopy={onCopy} copyMessage={copyMessage} />;
+  }
+  const showStatement = currentStage === "statement";
   return (
-    <div className="display-columns">
-      {showAnswer ? (
-        <Pane label="答案" contentKey={answer ?? ""} action={answer && !choice && onCopy &&
-          <button type="button" className="button secondary compact" onClick={onCopy}>{copyMessage || "复制代码"}</button>}>
-          {indentNotice && <p className="message notice" role="status">{indentNotice}</p>}
-          {choice ? <p>{answer || "正在等待答案。"}</p> : <pre className="display-solution"><GuidedCode text={answer ?? ""} /></pre>}
+    <div className="display-columns" data-single-pane={!showStatement || undefined}>
+      {choice || currentStage === "solving" ? (
+        <Pane label="答案" contentKey={answer ?? currentStage}>
+          <p>{answer || (currentStage === "solving" ? "正在解题…" : "正在等待答案。")}</p>
         </Pane>
       ) : (
         <Pane label="编辑器收录" photo={editorPhoto} photoLabel="当前编辑器实拍原图"
@@ -69,11 +69,11 @@ export default function CapturePanes({ title, statement, statementPhoto, editorP
             : <p>{collectingEditor ? "正在收录编辑器，已核对 0 行。" : "等待收录编辑器。"}</p>}
         </Pane>
       )}
-      <Pane label="题面" photo={statementPhoto} photoLabel="本题首次收录的实拍原图"
+      {showStatement && <Pane label="题面" photo={statementPhoto} photoLabel="本题首次收录的实拍原图"
         contentKey={JSON.stringify([title, statement])}>
         {title && <h1>{title}</h1>}
         <p className="preserve-lines">{statement || "等待收录题面。"}</p>
-      </Pane>
+      </Pane>}
     </div>
   );
 }

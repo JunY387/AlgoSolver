@@ -67,6 +67,7 @@ async function scan(part, reports) {
       assert.equal(url, "https://api.openai.com/v1/responses");
       assert.equal(init.headers.Authorization, "Bearer " + key);
       assert.equal(body.store, false);
+      assert.equal(body.model, "gpt-4.1-mini");
       assert.deepEqual(body.input, [{ role: "user", content: [
         { type: "input_text", text: "请识别这张题目照片。" },
         { type: "input_image", image_url: "data:image/png;base64," + png, detail: "high" },
@@ -167,6 +168,7 @@ test("both solve routes prefer three levels and serve deeper solutions with an a
       t.mock.method(globalThis, "fetch", async (_url, init) => {
         const call = JSON.parse(init.body);
         calls.push(call);
+        assert.equal(call.model, "gpt-6.2-astra");
         const format = call.text.format;
         assert.equal(format.strict, true);
         assert.deepEqual(format.schema.properties.code, { type: "string" });
@@ -227,6 +229,29 @@ test("display shows the depth note and the complete copyable answer together", (
   assert.equal(html.match(/<code[^>]*>([\s\S]*?)<\/code>/)[1].replace(/<[^>]+>/g, ""), answer);
   assert.doesNotMatch(render({ answer: "print(1)" }), /缩进提示/);
   assert.doesNotMatch(render({ answer: "A", choice: true }), /缩进提示/);
+});
+
+test("the two answer pages preserve physical lines and Python colors through the page break", () => {
+  const { createElement } = require("react");
+  const { renderToStaticMarkup } = require("react-dom/server");
+  const CapturePanes = appModule("capture-panes.tsx").default;
+  const { highlightPythonLines } = appModule("python-highlighting.ts");
+  const source = 'def locate(x):\r\n\tpos = bisect.bisect_left(values, x)\r\n\tnote = """start\r\n# still a string\r\nend"""\r\n\treturn 1  # done';
+  const lines = highlightPythonLines(source);
+  assert.equal(lines.map(line => line.tokens.map(token => token.text).join("") + line.ending).join(""), source);
+  assert.deepEqual(lines[3].tokens, [{ text: "# still a string", kind: "string" }]);
+  const render = props => renderToStaticMarkup(createElement(CapturePanes, { statement: "本题的题面", ...props }));
+  const html = render({ stage: "solved", answer: source });
+  assert.equal((html.match(/class="answer-page"/g) || []).length, 2);
+  assert.equal((html.match(/data-line="/g) || []).length, lines.length);
+  assert.equal(html.match(/<code[^>]*>([\s\S]*?)<\/code>/)[1].replace(/<[^>]*>/g, "").replace(/&quot;/g, '"'), source);
+  for (const kind of ["function", "keyword", "number", "comment", "operator", "string"]) {
+    assert.ok(html.includes('data-token="' + kind + '"'), kind);
+  }
+  assert.doesNotMatch(html, /本题的题面/);
+  assert.doesNotMatch(render({ stage: "editor" }), /本题的题面/);
+  assert.doesNotMatch(render({ stage: "solving" }), /本题的题面/);
+  assert.match(render({ stage: "statement" }), /本题的题面/);
 });
 
 test("BISHI13 can recover with a shallow modular solution and the captured stdin loop", async t => {

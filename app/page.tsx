@@ -10,6 +10,7 @@ import { normalizePhoto } from "./camera";
 import Scanner, { enterScannerFullscreen, leaveScannerFullscreen } from "./scanner";
 import CodeLineReader from "./code-line-reader";
 import CapturePanes from "./capture-panes";
+import AnswerPanel from "./display/answer-panel";
 import { editorLabels } from "./editor-template";
 import { ShareDisplayDialog, useDisplayShare } from "./display-share";
 import { isAnswer, isChoiceKind, solvePhoto, useScanSession } from "./scan-session";
@@ -100,7 +101,11 @@ export default function Home() {
   const workflowMessage = voiceBusy
     ? session.running ? "正在播放 AI 语音，扫描已暂停。" : "正在播放 AI 语音。"
     : session.running ? "正在解题，扫描已暂停。" : "正在完成已识别的题目。";
-  const split = !sharing.paired && (!!session.entries.length || ended);
+  const resumingScan = session.running && !historySelection && !session.hold && currentEntry?.phase === "solved";
+  const split = !sharing.paired && !resumingScan && (!!session.entries.length || ended);
+  const focusedEntry = split && viewedEntry && !isChoiceKind(viewedEntry.problem.kind) &&
+    (viewedEntry.phase === "solving" || viewedEntry.phase === "solved") ? viewedEntry : undefined;
+  const focusedAnswer = focusedEntry?.answer;
   const solvedEntries = session.entries.filter(entry => entry.phase === "solved" && entry.answer);
   const sessionHistory = ended ? solvedEntries : solvedEntries.filter(entry => entry.id !== session.currentId);
 
@@ -403,13 +408,11 @@ export default function Home() {
 
   const solved = answer?.status === "solved" ? answer : null;
   const failure = solveError || (answer && !solved && (answer.message || "没能识别完整题目。请拍清题干和全部选项或样例。")) || "";
-  const prioritizeScanCode = !!viewedEntry?.answer && !isChoiceKind(viewedEntry.answer.kind);
-
   return (
     <>
       {view === "scanner" ? (
-        <main className="scan-workspace" data-split={split} data-code-priority={split && prioritizeScanCode || undefined}>
-          <div className="scan-camera-pane">
+        <main className="scan-workspace" data-split={split && !focusedEntry}>
+          <div className="scan-camera-pane" hidden={!!focusedEntry}>
             <Scanner enabled={!ended} running={session.running} split={split} detectBusy={session.detectBusy}
               autoPaused={session.autoPaused} keyRevision={session.keyRevision} holding={!!session.hold}
               onResume={() => { if (session.hold) scan.resume(session.hold.id); }}
@@ -428,7 +431,56 @@ export default function Home() {
               onFrame={scan.scanFrame} onStart={startScannerSession} onStop={scan.stop}
               onExit={goHome} onConfigureKey={() => showKeyDialog()} />
           </div>
-          {split && (
+          {focusedEntry && (
+            <section className="scan-full-answer" aria-label="本场算法题解答">
+              <header className="scan-answer-toolbar">
+                <h1 title={focusedEntry.problem.title}>{focusedEntry.problem.title}</h1>
+                {sessionHistory.length > 0 && (
+                  <select aria-label="本场历史题目" value={historySelection ?? ""} disabled={actionsLocked}
+                    onChange={event => {
+                      const entry = sessionHistory.find(item => item.id === event.target.value);
+                      if (entry) openScanHistory(entry);
+                      else setHistorySelection(null);
+                    }}>
+                    <option value="">{historySelection ? "返回当前题目" : "历史记录"}</option>
+                    {sessionHistory.map(entry => <option key={entry.id} value={entry.id}>{entry.problem.title}</option>)}
+                  </select>
+                )}
+                {session.hold && <button type="button" className="button primary compact" onClick={() => {
+                  setHistorySelection(null);
+                  if (session.hold) scan.resume(session.hold.id);
+                }}>继续检测</button>}
+                {session.running && historySelection && !session.hold && <button type="button" className="button primary compact"
+                  onClick={() => setHistorySelection(null)}>返回扫描</button>}
+                {session.running && <button type="button" className="button secondary compact" onClick={scan.stop}>结束扫描</button>}
+                {ended && <>
+                  <button type="button" className="button primary compact" disabled={actionsLocked} onClick={() => {
+                    if (window.matchMedia("(orientation: landscape)").matches) startScannerSession();
+                    else setNotice("请横屏后开始扫描。");
+                  }}>开始扫描</button>
+                  <button type="button" className="button secondary compact" disabled={!solvedEntries.length || !!session.pending || exporting}
+                    onClick={downloadSession}>{exporting ? "正在生成 PDF" : "下载本场 PDF"}</button>
+                </>}
+                <button type="button" className="icon-button" aria-label="连接展示屏" title="连接展示屏"
+                  onClick={() => displayDialog.current?.showModal()}><Monitor size={18} /></button>
+                {voiceAvailable && <button type="button" className="icon-button" aria-label="语音设置" title="语音设置"
+                  onClick={() => voiceDialog.current?.showModal()}><Volume2 size={18} /></button>}
+                <button type="button" className="icon-button" aria-label="设置 API 密钥" title="设置 API 密钥" disabled={actionsLocked}
+                  onClick={() => showKeyDialog()}><KeyRound size={18} /></button>
+                <button type="button" className="icon-button" aria-label="退出扫描" title="退出扫描" disabled={workflowBusy}
+                  onClick={goHome}><X size={18} /></button>
+                {pdfError && <span role="alert">{pdfError}</span>}
+                {notice && <span role="status">{notice}</span>}
+              </header>
+              {focusedAnswer ? (
+                <AnswerPanel code={focusedAnswer.code} notice={focusedAnswer.message || undefined}
+                  onCopy={() => copyCode(focusedAnswer.code)}
+                  activeLine={activeCodeLine?.entryId === focusedEntry.id ? activeCodeLine.number : null}
+                  onReadLine={voiceAvailable ? line => readAnswerLine(focusedEntry.id, focusedAnswer, line) : undefined} />
+              ) : <p className="scan-answer-wait" role="status"><LoaderCircle className="spinner" size={20} />正在解题…</p>}
+            </section>
+          )}
+          {split && !focusedEntry && (
             <aside className="scan-answer-pane" ref={rightPane} aria-label="解题与历史记录">
               <div className="scan-pane-top">
                 <div><span className="scan-pane-label">{historySelection ? "历史题目" : "当前题目"}</span>

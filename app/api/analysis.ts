@@ -103,8 +103,9 @@ const answerFormat: AnalysisFormat = {
   fields: ["title", "statement", "summary", "approach", "complexity", "code", "message"],
   statuses: ["solved", "unreadable", "not_algorithm"],
   includesAnswer: true,
-  maxOutputTokens: 4096,
-  timeoutMs: 45_000,
+  // The Responses API counts reasoning tokens and the visible answer together.
+  maxOutputTokens: 16_384,
+  timeoutMs: 120_000,
 };
 
 const photoAnswerFormat: AnalysisFormat = { ...answerFormat, includesEditor: true, fields: [...answerFormat.fields, "template"] };
@@ -629,7 +630,7 @@ async function analyze(request: Request, key: string, content: InputContent[], f
       headers: { "Authorization": `Bearer ${key}`, "Content-Type": "application/json" },
       signal,
       body: JSON.stringify({
-        model: "gpt-4.1-mini",
+        model: format.includesAnswer ? "gpt-6.2-astra" : "gpt-4.1-mini",
         instructions,
         input: [{ role: "user", content }],
         text: { format: { type: "json_schema", name: format.name, strict: true, schema } },

@@ -132,8 +132,8 @@ async function analyzeRequest(path: string, key: string, payload: FormData | obj
   const cancel = () => controller.abort();
   signal.addEventListener("abort", cancel, { once: true });
   if (signal.aborted) cancel();
-  // A solve can use three 45-second calls: initial answer, correction, independent alternative.
-  const timeout = setTimeout(cancel, solving ? 145_000 : 65_000);
+  // Allow the server's three 120-second solve attempts and time to deliver the answer.
+  const timeout = setTimeout(cancel, solving ? 370_000 : 65_000);
   try {
     const response = await fetch(path, { method: "POST", headers, body, signal: controller.signal });
     const value: unknown = await response.json().catch(() => null);

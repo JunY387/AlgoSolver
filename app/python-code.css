@@ -1,0 +1,19 @@
+.python-code [data-token="keyword"] { color: var(--py-keyword, #8c2d72); }
+.python-code [data-token="constant"],
+.python-code [data-token="number"] { color: var(--py-number, #955211); }
+.python-code [data-token="builtin"],
+.python-code [data-token="type"] { color: var(--py-type, #076b70); }
+.python-code [data-token="function"] { color: var(--py-function, #305aaa); }
+.python-code [data-token="string"] { color: var(--py-string, #27743e); }
+.python-code [data-token="comment"] { color: var(--py-comment, #586777); }
+.python-code [data-token="operator"] { color: var(--py-operator, #65528b); }
+
+.code-block, [data-code-theme="dark"] {
+  --py-keyword: #e8a0d6;
+  --py-number: #efb386;
+  --py-type: #89d7d2;
+  --py-function: #a9c9ff;
+  --py-string: #adde9c;
+  --py-comment: #a0acba;
+  --py-operator: #c9badf;
+}
