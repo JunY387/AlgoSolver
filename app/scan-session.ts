@@ -132,8 +132,8 @@ async function analyzeRequest(path: string, key: string, payload: FormData | obj
   const cancel = () => controller.abort();
   signal.addEventListener("abort", cancel, { once: true });
   if (signal.aborted) cancel();
-  // A code correction can take a second model request.
-  const timeout = setTimeout(cancel, solving ? 100_000 : 65_000);
+  // A solve can use three 45-second calls: initial answer, correction, independent alternative.
+  const timeout = setTimeout(cancel, solving ? 145_000 : 65_000);
   try {
     const response = await fetch(path, { method: "POST", headers, body, signal: controller.signal });
     const value: unknown = await response.json().catch(() => null);
@@ -750,7 +750,7 @@ function entryMessage(entry: ScanEntry) {
   if (entry.phase === "collecting") return "请继续向下滚动，尽量保留上一屏的几行。";
   if (entry.phase === "solved") return entry.partialAnswer ? "解题完成。答案基于已收录内容。" : "解题完成。请对准下一题。";
   if (entry.phase === "failed") {
-    return entry.needsMore ? "题面仍缺少必要信息。请继续下滑或补拍本题。" : "解题失败。可用原题重试或补录编辑器。";
+    return entry.needsMore ? "题面仍缺少必要信息。请继续下滑或补拍本题。" : "本次解题未完成。可用已收录题面重新解题。";
   }
   return "正在解题…";
 }

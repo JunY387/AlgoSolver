@@ -168,13 +168,13 @@ test("both solve routes retry deep code and only serve an answer within the limi
     summary: "查找正数。", approach: "从左到右遍历，找到正数即返回。", complexity: "时间 O(n)，空间 O(1)。", message: "" };
   for (const photo of [false, true]) {
     await t.test(photo ? "photo" : "recognized", async t => {
-      for (const corrected of [true, false]) {
-        await t.test(corrected ? "accept a repaired answer" : "reject a second violation", async t => {
+      for (const [label, validAttempt] of [["first answer", 1], ["corrected answer", 2], ["independent answer", 3], ["three invalid answers", 0]]) {
+        await t.test(label, async t => {
           const calls = [];
           t.mock.method(globalThis, "fetch", async (_url, init) => {
             calls.push(JSON.parse(init.body));
-            assert.ok(calls.length <= 2);
-            return modelResponse({ ...report, code: corrected && calls.length === 2 ? valid : deep });
+            assert.ok(calls.length <= 3);
+            return modelResponse({ ...report, code: calls.length === validAttempt ? valid : deep });
           });
           const form = new FormData();
           form.set("photo", new Blob([Buffer.from(png, "base64")], { type: "image/png" }), "camera.png");
@@ -184,12 +184,21 @@ test("both solve routes retry deep code and only serve an answer within the limi
           const request = new Request(site + path, { method: "POST", headers, body: photo ? form : JSON.stringify(question) });
           const response = await (photo ? solvePhoto : solve)(request);
           const result = await response.json();
-          assert.equal(calls.length, 2);
+          assert.equal(calls.length, validAttempt || 3);
           assert.match(calls[0].instructions, /时间复杂度/);
-          assert.match(calls[1].instructions, /第 5 行超过 3 层/);
-          assert.equal(response.status, corrected ? 200 : 502);
-          if (corrected) assert.equal(result.code, valid);
+          if (calls[1]) {
+            assert.match(calls[1].instructions, /第 5 行超过 3 层/);
+            assert.deepEqual(JSON.parse(calls[1].input[0].content.at(-1).text), { previousCandidateCode: deep });
+          }
+          if (calls[2]) {
+            assert.match(calls[2].instructions, /重新设计独立解法/);
+            assert.deepEqual(calls[2].input[0].content[0], calls[0].input[0].content[0]);
+            assert.deepEqual(JSON.parse(calls[2].input[0].content.at(-1).text), { previousApproach: report.approach });
+          }
+          assert.equal(response.status, validAttempt ? 200 : 502);
+          if (validAttempt) assert.equal(result.code, valid);
           else {
+            assert.match(result.error, /已尝试 3 份答案/);
             assert.match(result.error, /第 5 行超过 3 层/);
             assert.equal(result.code, undefined);
           }
@@ -197,6 +206,40 @@ test("both solve routes retry deep code and only serve an answer within the limi
       }
     });
   }
+});
+
+test("BISHI13 can recover with a shallow modular solution and the captured stdin loop", async t => {
+  const question = { title: "BISHI13 九倍平方数", number: "BISHI13", kind: "algorithm", options: [], summary: "",
+    statement: "每个数字可平方至多一位数，判断能否被 9 整除。输入描述：首行为组数，接下来每行一个数字串。输出描述：YES 或 NO。",
+    template: "import sys\nfor line in sys.stdin:\n    a = line.split()", editor: { mode: "acm", coverage: "complete" } };
+  const alternative = [
+    "import sys",
+    "",
+    "def good(digits):",
+    "    digit_sum = sum(map(int, digits))",
+    "    target = (-5 * digit_sum) % 9",
+    "    twos = digits.count(\"2\")",
+    "    for used_threes in range(min(digits.count(\"3\"), 2) + 1):",
+    "        if (target - 3 * used_threes) % 9 <= twos:",
+    "            return True",
+    "    return False",
+    "",
+    "sys.stdin.readline()",
+    "for line in sys.stdin:",
+    "    a = line.split()",
+    "    print(\"YES\" if good(a[0]) else \"NO\")",
+  ].join("\n");
+  const deep = "def candidate(s):\n    for x in s:\n        if x:\n            if s:\n                return x";
+  let attempts = 0;
+  t.mock.method(globalThis, "fetch", async () => modelResponse({ ...question, status: "solved", selectedOptions: [],
+    summary: "判断能否使数位和被 9 整除。", approach: "计算数位和的余数。", complexity: "O(n)", message: "", code: ++attempts === 3 ? alternative : deep }));
+  const response = await solve(new Request(site + "/api/solve-recognized", {
+    method: "POST", headers: { "content-type": "application/json", "x-openai-key": key }, body: JSON.stringify(question),
+  }));
+  const result = await response.json();
+  assert.equal(response.status, 200, result.error);
+  assert.equal(attempts, 3);
+  assert.equal(result.code, alternative);
 });
 
 test("scanned overlap, OCR rewrapping, and repeated sample rows preserve the full original", async () => {

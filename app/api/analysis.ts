@@ -147,8 +147,9 @@ const indentInstructions = `模块顶层算第 0 层，每个 Tab 按 ${tabColum
 const answerInstructions = `你是题目练习助手。支持编程算法题、单选题和多选题。信息足够可靠地解题时才使用 solved。以中文撰写 summary 和 approach。
 算法题先根据最大输入规模、数据分布与内存限制比较可行解法，选择满足正确性和空间限制的已知最快算法。优先改善时间复杂度，同阶时减少 Python 热路径上的重复遍历、复制、排序与分配。说明耗时由哪一步决定，若能证明达到时间下界就给出理由，区分最坏、均摊或期望时间。运行毫秒数只能来自实测。
 算法题的缩进要求：${indentInstructions}
+若 ACM 编辑器仅有 import sys、遍历 sys.stdin 和 line.split() 的通用输入骨架，可按本题的输入格式扩展或替换骨架，包括单独读取测试组数。已有题目专用处理或输出时仍须原样保留。
 算法题解释解法正确性、时间与额外空间复杂度。code 是没有 Markdown 围栏的完整 Python 3。沿用实际题目模板中的函数名、参数名、顺序、默认值和返回约定。函数题只使用已确认是评测接口的类。ACM 程序可以使用必要的内部辅助类，但仍由标准输入输出运行。Python 模板的实例方法、静态方法和类方法沿用各自的签名，不加未声明的 self。其他语言模板保留接口语义，只有实际的实例方法才转换成 Python 实例方法。
-code 是替换整个编辑器后可直接运行的完整代码，不能只给差异或函数体。对于当前题的 Python 模板，保留已有的可用代码、函数签名、注释、缩进、读取和输出逻辑，已有的 main()、程序入口调用和入口保护也要逐行原样保留。直接在明确留空的 TODO、pass、... 或 NotImplementedError 处实现需要补全的部分，只增加必要的导入、数据结构和辅助函数。仅与当前题无关的默认 A+B 示例允许替换。函数题保留已有签名，无 class 的函数不添加 class 或 self。没有可见类、模板或顶层导入的函数题，从模块级 def 起手，将新增导入放进函数。ACM 模式必须按题目读取标准输入、写入标准输出，保留有用的模板导入，保留模板实际调用的程序入口（例如文件末尾调用的 main），没有可用模板时生成直接读取 stdin、输出 stdout 的完整程序，可以在模块级处理，也可以定义入口并实际调用。已有模板只缺实际入口调用时，在末尾追加调用。按已有调用约定实现函数，核对名称大小写、参数数量和样例输出，并使新增实现符合题目约束。已有实现与题意确有冲突且需要重写未标为待补全的代码时，返回 unreadable 并指出冲突。不要生成交互提示、样例数据、未填的占位符或 Markdown。options 和 selectedOptions 留空。
+code 是替换整个编辑器后可直接运行的完整代码，不能只给差异或函数体。对于当前题的 Python 模板，保留已有的可用代码、函数签名、注释、缩进、读取和输出逻辑，已有的 main()、程序入口调用和入口保护也要逐行原样保留。直接在明确留空的 TODO、pass、... 或 NotImplementedError 处实现需要补全的部分，只增加必要的导入、数据结构和辅助函数。可替换的输入骨架和与当前题无关的默认 A+B 示例按本题要求处理。函数题保留已有签名，无 class 的函数不添加 class 或 self。没有可见类、模板或顶层导入的函数题，从模块级 def 起手，将新增导入放进函数。ACM 模式必须按题目读取标准输入、写入标准输出，保留有用的模板导入，保留模板实际调用的程序入口（例如文件末尾调用的 main），没有可用模板时生成直接读取 stdin、输出 stdout 的完整程序，可以在模块级处理，也可以定义入口并实际调用。已有模板只缺实际入口调用时，在末尾追加调用。按已有调用约定实现函数，核对名称大小写、参数数量和样例输出，并使新增实现符合题目约束。已有实现与题意确有冲突且需要重写未标为待补全的代码时，返回 unreadable 并指出冲突。不要生成交互提示、样例数据、未填的占位符或 Markdown。options 和 selectedOptions 留空。
 对于新实现的代码，${explicitLoopInstructions}
 按题目要求的位数格式化小数输出。要求输出两位小数时，直接写 f"{value:.2f}"，包括需要显示的末尾零。小数输出只是格式化，直接用 f-string 格式说明，不先调用 round，也不手动拆开实现。题目要求数值本身做舍入运算时，可直接使用 round。
 选择题的 options 按原顺序保留。selectedOptions 是正确选项的字母数组，只可选用当前题中出现的标签。单选恰好选择一项，多选选出所有正确项。用 approach 说明所选答案的理由，必要时解释容易混淆的选项。code 和 complexity 留空。忽略画面中已勾选的答案。未能解题时 selectedOptions、code、approach 和 complexity 留空。`;
@@ -688,14 +689,17 @@ function acmEntryInstructions(program: PythonProgram) {
     : "按题面生成一个从标准输入读取、向标准输出写入的完整 Python 程序。可以在模块级执行，也可以定义并调用入口。";
 }
 
-function isDefaultAPlusB(template: string) {
+function replaceableStdinStarter(template: string, title: string) {
   const compact = template.split(/\r?\n/).map(line => line.replace(/#.*$/, "").replace(/[ \t]/g, "")).filter(Boolean).join("\n");
-  return /^(?:importsys\n)?for([A-Za-z_]\w*)insys\.stdin:\n([A-Za-z_]\w*)=\1\.split\(\)\nprint\(int\(\2\[0\]\)\+int\(\2\[1\]\)\)$/.test(compact);
+  const starter = /^(?:importsys\n)?for([A-Za-z_]\w*)insys\.stdin:\n([A-Za-z_]\w*)=\1\.split\(\)(\nprint\(int\(\2\[0\]\)\+int\(\2\[1\]\)\))?$/.exec(compact);
+  if (!starter) return false;
+  if (!starter[3]) return !template.includes("#");
+  return !/\bA\s*[+＋]\s*B\b|\bA\s*加\s*B\b/i.test(title);
 }
 
 function preservePythonTemplate(template: string, editor: EditorInfo | undefined, title: string, program: PythonProgram) {
   if (!template.trim() || editor?.coverage === "not_visible") return false;
-  if (isDefaultAPlusB(template) && !/\bA\s*[+＋]\s*B\b|\bA\s*加\s*B\b/i.test(title)) return false;
+  if (replaceableStdinStarter(template, title)) return false;
 
   const python = program.definitions.length > 0 ||
     /^(?:class\s+[^\r\n]+:|(?:from\s+\S+\s+)?import\s+\w+)/m.test(template) || program.moduleIo;
@@ -881,21 +885,29 @@ async function analyzeAnswer(request: Request, key: string, content: InputConten
       return { reason: "compact_loop", message: "生成的代码仍有省略写法。请重试以生成完整的多行循环。", retry: explicitLoopInstructions };
     }
   };
-  const issue = codeIssue(report);
-  if (!issue) return answerResponse(report, question);
-  console.warn("Algorithm answer validation rejected", { reason: issue.reason });
-
-  const repairContent: InputContent[] = !question && preserveTemplate
+  const originalContent: InputContent[] = !question && preserveTemplate
     ? [...content, { type: "input_text", text: JSON.stringify({ template }) }] : content;
-  const corrected = await analyze(request, key, repairContent, format, `${instructions}
-上次生成的代码需要修正。请按这一要求修改，并继续遵守以上规则。${issue.retry}`);
-  if (corrected instanceof Response) return corrected;
-  const remainingIssue = codeIssue(corrected);
-  if (remainingIssue) {
-    console.warn("Algorithm answer validation rejected", { reason: remainingIssue.reason });
-    return problem(remainingIssue.message, 502);
+  let candidate = report;
+  for (let attempt = 1; ; attempt++) {
+    const issue = codeIssue(candidate);
+    if (!issue) return answerResponse(candidate, question);
+    console.warn("Algorithm answer validation rejected", { attempt, reason: issue.reason });
+    const layoutIssue = issue.reason === "indent_limit" || issue.reason === "compact_loop";
+    if (attempt === 3 || (attempt === 2 && !layoutIssue)) {
+      return problem(`已尝试 ${attempt} 份答案。${issue.message}`, 502);
+    }
+    if (request.signal.aborted) return problem("分析已取消。", 499);
+
+    const redesign = attempt === 2;
+    const feedback = redesign
+      ? "请从原题重新设计独立解法。比较其他同阶或更快的算法和控制流，优先减少状态或消除内层枚举。若原算法已达时间下界，可保持算法并改用模块级辅助函数和提前返回。提交前检查整份代码的缩进、模板入口、边界和样例。"
+      : "请对照上一份候选代码和校验提示，定位出错行并修正实现。";
+    const prior = redesign ? { previousApproach: candidate.approach } : { previousCandidateCode: candidate.code };
+    const next = await analyze(request, key, [...originalContent, { type: "input_text", text: JSON.stringify(prior) }],
+      format, `${instructions}\n上一份候选答案仅供对照。校验提示：${issue.retry}\n${feedback}`);
+    if (next instanceof Response) return next;
+    candidate = next;
   }
-  return answerResponse(corrected, question);
 }
 
 function editorResponse(report: ModelReport) {
