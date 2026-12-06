@@ -228,15 +228,11 @@ export class AutoScanGate {
     this.candidate = null;
   }
 
-  resetScene() {
+  resetScene(previousFrame: FrameFingerprint | null = null) {
     this.resetObservation();
-    this.lastScene = null;
+    this.lastScene = previousFrame;
     this.recentPages = [];
     this.retry = null;
-  }
-
-  isSettling(now: number) {
-    return this.candidate !== null && now - this.candidate.since < STEADY_FRAME_MS;
   }
 
   shouldScan(frame: FrameFingerprint, now: number, skipSeenPages = false) {

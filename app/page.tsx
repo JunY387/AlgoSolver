@@ -67,39 +67,24 @@ export default function Home() {
   const [voiceMessage, setVoiceMessage] = useState("");
   const [voiceBusy, setVoiceBusy] = useState(false);
   const [activeCodeLine, setActiveCodeLine] = useState<SpokenCodeLine | null>(null);
-  const scan = useScanSession(narrateScan, () => voice.current?.isBusy() ?? false);
+  const scan = useScanSession(narrateScan, () => voice.current?.isBusy() ?? false, () => {
+    voice.current?.stop();
+    setHistorySelection(null);
+  });
   const session = scan.snapshot;
   const currentEntry = session.entries.find(entry => entry.id === session.currentId);
   const liveScanMessage = session.startedAt ? session.message : "等待开始扫描。";
-  const sharing = useDisplayShare(currentEntry ? {
-    historyId: currentEntry.historyId,
-    savedAt: currentEntry.savedAt,
-    historyVersion: currentEntry.historyVersion,
-    number: currentEntry.problem.number,
-    title: currentEntry.problem.title,
-    kind: currentEntry.problem.kind,
-    phase: currentEntry.phase,
-    summary: (currentEntry.answer?.summary ?? currentEntry.problem.summary).slice(0, 8000),
-    statement: currentEntry.statementTranscript.slice(0, 24_000),
-    statementPhoto: currentEntry.statementPhoto,
-    editorPhoto: currentEntry.phase === "solved" ? undefined : currentEntry.editorPhoto,
-    code: currentEntry.answer?.code ?? "",
-    approach: currentEntry.answer?.approach.slice(0, 24_000) ?? "",
-    complexity: currentEntry.answer?.complexity.slice(0, 4000) ?? "",
-    options: currentEntry.answer?.options ?? currentEntry.problem.options,
-    selectedOptions: currentEntry.answer?.selectedOptions ?? [],
-    error: currentEntry.error?.slice(0, 1200),
-    editorRows: currentEntry.phase === "solved" ? undefined : currentEntry.editorCollection?.rows,
-  } : null, {
+  const sharing = useDisplayShare(currentEntry, {
     message: liveScanMessage,
     collection: session.long,
     missing: currentEntry?.phase === "collecting" && !currentEntry.editorCollection ? currentEntry.collection?.missing ?? [] : [],
     collectionTarget: session.running && currentEntry?.phase === "collecting" ? currentEntry.editorCollection ? "editor" : "statement" : undefined,
     partialAnswer: !!currentEntry?.partialAnswer,
     hold: session.hold,
+    nextQuestionId: session.running ? currentEntry?.historyId : undefined,
     captureControl: session.autoPaused ? undefined : session.captureControl,
     captureBlocked: session.autoPaused || undefined,
-  }, scan.resume, scan.handleCaptureRequest);
+  }, scan.resume, scan.handleCaptureRequest, session.entries);
   const viewedEntry = historySelection ? session.entries.find(entry => entry.id === historySelection) : currentEntry;
   const ended = !!session.startedAt && !session.running;
   const workflowBusy = !!session.pending || voiceBusy;
@@ -114,6 +99,10 @@ export default function Home() {
   const focusedAnswer = focusedEntry?.answer;
   const solvedEntries = session.entries.filter(entry => entry.phase === "solved" && entry.answer);
   const sessionHistory = ended ? solvedEntries : solvedEntries.filter(entry => entry.id !== session.currentId);
+
+  function switchQuestion() {
+    if (currentEntry) scan.nextQuestion(currentEntry.historyId);
+  }
 
   const syncStoredKey = useEffectEvent((stored: string | null) => {
     const key = stored && apiKeyPattern.test(stored) ? stored : "";
@@ -411,8 +400,9 @@ export default function Home() {
           <div className="scan-camera-pane" hidden={!!focusedEntry}>
             <Scanner enabled={!ended} running={session.running} split={split} detectBusy={session.detectBusy}
               autoPaused={session.autoPaused} keyRevision={session.keyRevision} holding={!!session.hold}
-              onResume={() => { if (session.hold) scan.resume(session.hold.id); }}
-              collecting={currentEntry?.phase === "collecting"} canSupplement={currentEntry?.needsMore === true}
+              questionId={session.currentId} onNextQuestion={switchQuestion}
+              collecting={currentEntry?.phase === "collecting"}
+              choiceCapture={currentEntry?.phase === "collecting" && isChoiceKind(currentEntry.problem.kind)}
               editorCapture={currentEntry?.phase === "collecting" && !!currentEntry.editorCollection}
               editorHasFrames={!!currentEntry?.editorCollection?.frames} onSkipEditor={scan.skipEditor}
               onRetryAnswer={sharing.paired && currentEntry?.phase === "failed" ? () => scan.retry(currentEntry.id) : undefined}
@@ -422,7 +412,6 @@ export default function Home() {
               onConnectDisplay={() => displayDialog.current?.showModal()} displayConnected={sharing.paired}
               onOpenHistory={showArchive}
               message={sharing.paired ? liveScanMessage : session.message}
-              onCollectionTick={scan.tickCollection} onTimedScanFinished={scan.finishTimedScan}
               manualCapture={session.manualCapture} onManualScanFinished={scan.finishManualScan}
               onFinishCollection={() => scan.finishCurrentCollection()}
               onFrame={scan.scanFrame} onStart={startScannerSession} onStop={scan.stop}
@@ -444,11 +433,9 @@ export default function Home() {
                     {sessionHistory.map(entry => <option key={entry.id} value={entry.id}>{entry.problem.title}</option>)}
                   </select>
                 )}
-                {session.hold && <button type="button" className="button primary compact" onClick={() => {
-                  setHistorySelection(null);
-                  if (session.hold) scan.resume(session.hold.id);
-                }}>继续检测</button>}
-                {session.running && historySelection && !session.hold && <button type="button" className="button primary compact"
+                {session.running && currentEntry && !historySelection && <button type="button" className="button primary compact"
+                  onClick={switchQuestion}>下一题</button>}
+                {session.running && historySelection && <button type="button" className="button primary compact"
                   onClick={() => setHistorySelection(null)}>返回扫描</button>}
                 {session.running && <button type="button" className="button secondary compact" onClick={scan.stop}>结束扫描</button>}
                 {ended && <>
@@ -687,7 +674,7 @@ function CollectionProgress({ collection, running }: { collection: ScanEntry["co
       </div>
       {observed.length > 0 && <p><strong>已识别</strong> {observed.join("、")}</p>}
       {missing.length > 0 && <p><strong>待补充</strong> {missing.join("、")}</p>}
-      {running && <p>滚动同一道题，或点「补拍到本题」。</p>}
+      {running && <p>继续滚动即可收录本题。换题时点「下一题」。</p>}
     </div>
   );
 }

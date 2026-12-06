@@ -43,7 +43,7 @@ const manualCaptureSchema = z.object({
 export const captureRequestSchema = z.union([z.object({
   id: z.string().uuid(),
   action: z.enum(["finish_statement", "solve_editor"]),
-}).strict(), manualCaptureSchema]);
+}).strict(), manualCaptureSchema, z.object({ action: z.literal("next_question"), id: z.string().uuid() }).strict()]);
 export type ManualCaptureRequest = z.infer<typeof manualCaptureSchema>;
 export type CaptureControl = z.infer<typeof captureControlSchema>;
 export type CaptureRequest = z.infer<typeof captureRequestSchema>;
@@ -58,7 +58,8 @@ export const displayScanStatusSchema = z.object({
   }).nullable(),
   missing: z.array(z.string().max(1100)).max(16),
   partialAnswer: z.boolean(),
-  hold: z.object({ id: answerHoldIdSchema, resumeAt: z.number().int().positive() }).optional(),
+  hold: z.object({ id: answerHoldIdSchema, resumeAt: z.number().int().positive().optional() }).optional(),
+  nextQuestionId: z.string().uuid().optional(),
   collectionTarget: z.enum(["statement", "editor"]).optional(),
   captureControl: captureControlSchema.optional(),
   captureBlocked: z.boolean().optional(),

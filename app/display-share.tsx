@@ -5,9 +5,26 @@ import type { RefObject } from "react";
 import { Monitor, X } from "lucide-react";
 import { DisplayConnectionError, observeDisplay, requestDisplay } from "./display-connection";
 import type { CaptureRequest, DisplayRoom, DisplayScanStatus, DisplaySnapshot } from "./display-snapshot";
+import type { ScanEntry } from "./scan-session";
 
-export function useDisplayShare(snapshot: DisplaySnapshot | null, scanStatus: DisplayScanStatus,
-  onResume: (holdId: string) => void, onCapture: (request: CaptureRequest) => void) {
+function displaySnapshot(entry: ScanEntry, includePhotos: boolean): DisplaySnapshot {
+  const { answer, problem } = entry;
+  return {
+    historyId: entry.historyId, savedAt: entry.savedAt, historyVersion: entry.historyVersion,
+    number: problem.number, title: problem.title, kind: problem.kind, phase: entry.phase,
+    summary: (answer?.summary ?? problem.summary).slice(0, 8000),
+    statement: entry.statementTranscript.slice(0, 24_000),
+    statementPhoto: includePhotos ? entry.statementPhoto : undefined,
+    editorPhoto: includePhotos && entry.phase !== "solved" ? entry.editorPhoto : undefined,
+    code: answer?.code ?? "", approach: answer?.approach.slice(0, 24_000) ?? "",
+    complexity: answer?.complexity.slice(0, 4000) ?? "",
+    options: answer?.options ?? problem.options, selectedOptions: answer?.selectedOptions ?? [],
+    error: entry.error?.slice(0, 1200), editorRows: entry.phase === "solved" ? undefined : entry.editorCollection?.rows,
+  };
+}
+
+export function useDisplayShare(currentEntry: ScanEntry | undefined, scanStatus: DisplayScanStatus,
+  onResume: (holdId: string) => void, onCapture: (request: CaptureRequest) => void, entries: readonly ScanEntry[]) {
   const resume = useEffectEvent(onResume);
   const capture = useEffectEvent(onCapture);
   const [room, setRoom] = useState<DisplayRoom | null>(null);
@@ -17,8 +34,17 @@ export function useDisplayShare(snapshot: DisplaySnapshot | null, scanStatus: Di
   const [setupError, setSetupError] = useState("");
   const [syncError, setSyncError] = useState("");
   const revision = useRef(0);
-  const visibleSnapshot = snapshot && !paired ? { ...snapshot, statementPhoto: undefined, editorPhoto: undefined } : snapshot;
-  const snapshotText = JSON.stringify({ snapshot: visibleSnapshot, scanStatus });
+  const transitions = useRef<{ token: string; activeId?: string; pending: { revision: number; snapshot: DisplaySnapshot }[] } | null>(null);
+  const snapshotText = JSON.stringify({ snapshot: currentEntry ? displaySnapshot(currentEntry, paired) : null, scanStatus });
+  const finalizedSnapshot = useEffectEvent((id: string) => {
+    const entry = entries.find(item => item.historyId === id);
+    if (!entry) return;
+    const snapshot = displaySnapshot(entry, paired);
+    // The archive keeps the statement photo and omits transient editor previews.
+    delete snapshot.editorPhoto;
+    delete snapshot.editorRows;
+    return snapshot;
+  });
 
   async function changeRoom(create: boolean) {
     if (busy) return;
@@ -60,14 +86,33 @@ export function useDisplayShare(snapshot: DisplaySnapshot | null, scanStatus: Di
   }, [room, paired, expiredCode]);
 
   useEffect(() => {
-    if (!room) return;
+    if (!room) {
+      transitions.current = null;
+      return;
+    }
     const controller = new AbortController();
     const content = JSON.parse(snapshotText) as { snapshot: DisplaySnapshot | null; scanStatus: DisplayScanStatus };
+    if (transitions.current?.token !== room.token) transitions.current = { token: room.token, pending: [] };
+    const stream = transitions.current;
+    if (stream.activeId && stream.activeId !== content.snapshot?.historyId) {
+      const snapshot = finalizedSnapshot(stream.activeId);
+      if (snapshot) stream.pending.push({ revision: ++revision.current, snapshot });
+    }
+    stream.activeId = content.snapshot?.historyId;
     const update = { revision: ++revision.current, ...content };
     let timer: number | undefined;
 
     async function send(token: string) {
       try {
+        // A newer render may cancel this HTTP request. The queue keeps the
+        // final revision of each prior question until the server acknowledges it.
+        while (stream.pending.length && !controller.signal.aborted) {
+          const final = stream.pending[0];
+          await requestDisplay("PUT", { token, body: final, signal: controller.signal });
+          if (controller.signal.aborted) return;
+          stream.pending.shift();
+        }
+        if (controller.signal.aborted) return;
         await requestDisplay("PUT", { token, body: { ...update, scannerNow: Date.now() }, signal: controller.signal });
         if (!controller.signal.aborted) setSyncError("");
       } catch (error) {

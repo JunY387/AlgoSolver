@@ -177,13 +177,20 @@ export function PUT(request: Request) {
     const captureId = scanStatus?.captureControl?.id;
     const scanId = scanStatus?.captureControl?.scanId ?? null;
     // Retain an unconsumed viewer action only while its phase is still current.
-    const stored = holdId ? sql<string>`CASE WHEN json_extract(${displaySessions.snapshot}, '$.resumeRequest') = ${holdId}
+    const retainedPhaseAction = holdId ? sql<string>`CASE WHEN json_extract(${displaySessions.snapshot}, '$.resumeRequest') = ${holdId}
       THEN json_set(${payload}, '$.resumeRequest', ${holdId}) ELSE ${payload} END`
       : captureId ? sql<string>`CASE WHEN json_extract(${displaySessions.snapshot}, '$.captureRequest.id') = ${captureId}
         AND (json_extract(${displaySessions.snapshot}, '$.captureRequest.scanId') IS NULL
           OR json_extract(${displaySessions.snapshot}, '$.captureRequest.scanId') = ${scanId})
         THEN json_set(${payload}, '$.captureRequest', json_extract(${displaySessions.snapshot}, '$.captureRequest'))
         ELSE ${payload} END` : payload;
+    // A requested switch survives reads and phase changes for this question alone.
+    const nextQuestionId = scanStatus?.nextQuestionId;
+    const stored = nextQuestionId && snapshot?.historyId === nextQuestionId ? sql<string>`CASE
+      WHEN json_extract(${displaySessions.snapshot}, '$.captureRequest.action') = 'next_question'
+        AND json_extract(${displaySessions.snapshot}, '$.captureRequest.id') = ${nextQuestionId}
+      THEN json_set(${payload}, '$.captureRequest', json_extract(${displaySessions.snapshot}, '$.captureRequest'))
+      ELSE ${retainedPhaseAction} END` : retainedPhaseAction;
     // A slow previous send must not replace a newer question or a completed answer.
     const [updated] = await db.update(displaySessions).set({ revision, snapshot: stored }).where(and(activeWriter, lt(displaySessions.revision, revision))).returning({ revision: displaySessions.revision });
     if (updated) return json({ ok: true });
@@ -205,13 +212,19 @@ export function PATCH(request: Request) {
       ? sql`json_extract(${displaySessions.snapshot}, '$.scanStatus.captureControl.scanId') = ${command.scanId}`
       : sql`coalesce(json_extract(${displaySessions.snapshot}, '$.scanStatus.captureControl.canAdvance'), 1) = 1`;
     const match = command.action === "resume"
-      ? sql`json_extract(${displaySessions.snapshot}, '$.scanStatus.hold.id') = ${command.holdId}`
+      ? sql`json_extract(${displaySessions.snapshot}, '$.scanStatus.hold.id') = ${command.holdId}
+        AND (${pendingAction} IS NULL OR ${pendingAction} <> 'next_question')`
+      : command.action === "next_question"
+      ? sql`json_extract(${displaySessions.snapshot}, '$.scanStatus.nextQuestionId') = ${command.id}
+        AND json_extract(${displaySessions.snapshot}, '$.snapshot.historyId') = ${command.id}`
       : sql`json_extract(${displaySessions.snapshot}, '$.scanStatus.captureControl.id') = ${command.id}
         AND json_extract(${displaySessions.snapshot}, '$.scanStatus.captureControl.target')
           = ${command.action === "finish_statement" || command.action === "scan_statement" ? "statement" : "editor"}
         AND ${scanIdMatch} AND (${pendingAction} IS NULL OR ${pendingAction} = ${command.action})`;
     const next = command.action === "resume"
       ? sql<string>`json_set(${displaySessions.snapshot}, '$.resumeRequest', ${command.holdId})`
+      : command.action === "next_question"
+      ? sql<string>`json_set(json_remove(${displaySessions.snapshot}, '$.resumeRequest'), '$.captureRequest', json(${JSON.stringify(command)}))`
       : sql<string>`json_set(${displaySessions.snapshot}, '$.captureRequest', json(${JSON.stringify(command)}))`;
     const [updated] = await getDb().update(displaySessions).set({ snapshot: next }).where(and(
       eq(displaySessions.viewerHash, hash), gt(displaySessions.expiresAt, Date.now()), match,

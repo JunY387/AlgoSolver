@@ -34,7 +34,7 @@ export default function DisplayPage() {
   const [error, setError] = useState("");
   const [copyMessage, setCopyMessage] = useState("");
   const [submittedAction, setSubmittedAction] = useState<{ id: string; error?: string }>();
-  const [captureQueued, setCaptureQueued] = useState(false);
+  const [queuedAction, setQueuedAction] = useState<CaptureRequest["action"]>();
 
   useEffect(() => {
     try { setToken(sessionStorage.getItem(storageKey) ?? ""); }
@@ -48,7 +48,7 @@ export default function DisplayPage() {
       setError("");
       setSnapshot(state.snapshot);
       setScanStatus(state.scanStatus);
-      setCaptureQueued(!!state.captureRequest);
+      setQueuedAction(state.captureRequest?.action);
       const now = Date.now();
       setClockOffset((state.serverNow ?? now) - now + (state.scannerClockOffset ?? 0));
     }, problem => {
@@ -59,7 +59,7 @@ export default function DisplayPage() {
         setCode("");
         setSnapshot(null);
         setScanStatus(undefined);
-        setCaptureQueued(false);
+        setQueuedAction(undefined);
         setError(problem.message);
         return false;
       }
@@ -86,16 +86,18 @@ export default function DisplayPage() {
     }
   }
 
-  async function submitAction(manual = false) {
-    if (!connected || actionPending) return;
+  async function submitAction(intent: "capture" | "advance" | "next") {
+    if (!connected || (intent === "next" ? nextPending : actionPending)) return;
     const control = scanStatus?.captureControl;
     const hold = scanStatus?.hold;
     let body: CaptureRequest | { action: "resume"; holdId: string };
-    if (manual && control?.scanId) {
-      body = { action: control.target === "statement" ? "scan_statement" : "scan_editor", id: control.id, scanId: control.scanId };
-    } else if (!manual && hold) {
+    if (intent === "next" && nextId) {
+      body = { action: "next_question", id: nextId };
+    } else if (intent === "next" && hold) {
       body = { action: "resume", holdId: hold.id };
-    } else if (!manual && control && control.canAdvance !== false) {
+    } else if (intent === "capture" && control?.scanId) {
+      body = { action: control.target === "statement" ? "scan_statement" : "scan_editor", id: control.id, scanId: control.scanId };
+    } else if (intent === "advance" && control && control.canAdvance !== false) {
       body = { action: control.target === "statement" ? "finish_statement" : "solve_editor", id: control.id };
     } else return;
 
@@ -104,7 +106,8 @@ export default function DisplayPage() {
     try {
       await requestDisplay("PATCH", { token, body });
     } catch (problem) {
-      setSubmittedAction({ id, error: problem instanceof Error ? problem.message : "暂时无法执行扫描操作，请重试。" });
+      setSubmittedAction(current => current?.id === id ? { id,
+        error: problem instanceof Error ? problem.message : "暂时无法执行扫描操作，请重试。" } : current);
     }
   }
 
@@ -115,18 +118,21 @@ export default function DisplayPage() {
     setToken("");
     setCode("");
     setSubmittedAction(undefined);
-    setCaptureQueued(false);
+    setQueuedAction(undefined);
     setConnected(false);
     setSnapshot(null);
     setScanStatus(undefined);
     setError("");
   }
 
-  const actionId = scanStatus?.hold?.id ?? scanStatus?.captureControl?.id;
+  const actionId = scanStatus?.captureControl?.id;
   const manualId = scanStatus?.captureControl?.scanId;
-  const currentAction = submittedAction && (submittedAction.id === actionId || submittedAction.id === manualId)
+  const nextId = scanStatus?.nextQuestionId === snapshot?.historyId ? scanStatus?.nextQuestionId : undefined;
+  const nextActionId = nextId ?? scanStatus?.hold?.id;
+  const currentAction = submittedAction && (submittedAction.id === actionId || submittedAction.id === manualId || submittedAction.id === nextActionId)
     ? submittedAction : undefined;
-  const actionPending = captureQueued || (!!currentAction && !currentAction.error);
+  const actionPending = !!queuedAction || (!!currentAction && !currentAction.error);
+  const nextPending = queuedAction === "next_question" || (!!currentAction && currentAction.id === nextActionId && !currentAction.error);
   const collectionTarget = scanStatus?.captureControl?.target ?? scanStatus?.collectionTarget ??
     (snapshot?.phase === "collecting" && (!scanStatus || scanStatus.collection) ? "statement" : undefined);
   const stage = snapshot?.phase === "collecting" ? collectionTarget === "editor" ? "editor" : "statement"
@@ -140,9 +146,10 @@ export default function DisplayPage() {
   ), [rawStatement, legacyTemplate]);
   const editorHasRows = !!(snapshot?.editorRows?.length || legacyCode?.trim());
   const failed = snapshot?.phase === "failed";
-  const actionLabel = scanStatus?.hold ? "继续检测" : scanStatus?.captureControl?.canAdvance === false ? undefined
+  const choice = !!snapshot && snapshot.kind !== "algorithm";
+  const actionLabel = scanStatus?.hold || scanStatus?.captureControl?.canAdvance === false ? undefined
     : failed && collectionTarget ? "重新解题"
-    : collectionTarget === "statement" ? "结束题面扫描"
+    : collectionTarget === "statement" ? choice ? "开始解题" : "结束题面扫描"
     : collectionTarget === "editor" ? editorHasRows ? "开始解题" : "按题面解题" : undefined;
   const manualLabel = !scanStatus?.hold && collectionTarget && (failed
     ? collectionTarget === "editor" && snapshot?.kind === "algorithm" ? "补录编辑器" : undefined
@@ -174,16 +181,20 @@ export default function DisplayPage() {
             <HistoryButton onClick={() => archiveDialog.current?.showModal()} />
             {token && <>
               {manualLabel && (
-                <button type="button" className="button secondary compact" onClick={() => void submitAction(true)}
+                <button type="button" className="button secondary compact" onClick={() => void submitAction("capture")}
                   disabled={!connected || !manualId || actionPending} aria-busy={actionPending}>
                   {manualLabel}
                 </button>
               )}
               {actionLabel && (
-                <button type="button" className="button primary compact" onClick={() => void submitAction()}
+                <button type="button" className="button primary compact" onClick={() => void submitAction("advance")}
                   disabled={!connected || !actionId || actionPending} aria-busy={actionPending}>
                   {actionLabel}
                 </button>
+              )}
+              {nextActionId && (
+                <button type="button" className="button secondary compact" onClick={() => void submitAction("next")}
+                  disabled={!connected || nextPending} aria-busy={nextPending}>下一题</button>
               )}
               <button type="button" className="button secondary compact" onClick={() => void leave()}>退出展示</button>
             </>}
@@ -211,7 +222,7 @@ export default function DisplayPage() {
             <p className="display-live-status" role="status" data-connected={connected || undefined}>
               {error || (connected ? "已连接扫描设备" : "正在连接扫描设备…")}
             </p>
-            {scanStatus ? <ScanProgress status={scanStatus} clockOffset={clockOffset}
+            {scanStatus ? <ScanProgress status={scanStatus} clockOffset={clockOffset} choice={choice}
               actionError={currentAction?.error} answerError={answerError} notice={actionNotice} />
               : <div className="display-scan-progress" role="status">
                 {actionNotice || (snapshot ? phaseLabel[snapshot.phase] : "等待开始扫描。")}
@@ -221,7 +232,7 @@ export default function DisplayPage() {
               stage={stage} title={snapshot?.title} statement={statement} statementPhoto={snapshot?.statementPhoto}
               editorPhoto={snapshot?.editorPhoto} rows={snapshot?.editorRows} legacyCode={legacyCode}
               collectingEditor={collectionTarget === "editor" && snapshot?.phase === "collecting"}
-              choice={!!snapshot && snapshot.kind !== "algorithm"}
+              choice={choice}
               answer={snapshot?.phase === "solved" ? snapshot.kind === "algorithm" ? snapshot.code : snapshot.selectedOptions.join("、") : undefined}
               onCopy={() => void copyCode()} copyMessage={copyMessage} />
           </section>

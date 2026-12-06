@@ -10,9 +10,9 @@ import { collectEditorPage, editorCoverage, editorTemplate, readEditorRows, star
 import type { CaptureControl, CaptureRequest, ManualCaptureRequest } from "./display-snapshot";
 import type { EditorCollection } from "./editor-collection";
 import type { AnswerEditor, EditorCoverage, EditorInfo } from "./editor-template";
-import { continuesQuestion, finalizeStatementTranscript, hasFragment, mergeStatementTranscript, questionSections, sameQuestionHeading, sameQuestionNumber } from "./question-collection";
+import { finalizeStatementTranscript, mergeStatementTranscript, questionSections } from "./question-collection";
 import type { QuestionSections } from "./question-collection";
-import { answerHoldMs, collectionMessage, dueCollectionRetry, recordCollectionFrame, restoreCollectionWindow, startCollectionWindow } from "./long-scan";
+import { collectionMessage, collectionProgress } from "./long-scan";
 import type { AnswerHold, CollectionProgress } from "./long-scan";
 import { historyFromEntry, saveScanHistory } from "./scan-history";
 
@@ -55,7 +55,6 @@ type Recognition = {
   continuation: "none" | "before" | "after" | "both" | "unknown";
   sections: QuestionSections;
   missing: string[];
-  explicitlyAttached?: true;
   editor?: EditorInfo;
 };
 
@@ -96,11 +95,9 @@ type Run = {
   currentId: string | null;
   entries: Map<string, ScanEntry>;
   archived: Map<string, ScanEntry>;
-  fragments: Map<string, Recognition[]>;
   announced: Set<string>;
   reviews: Map<string, string>;
   checking: AbortController | null;
-  long?: { entryId: string; target?: "editor"; progress: CollectionProgress; timedRetry?: number };
   hold?: AnswerHold;
   captureControl?: CaptureControl & { entryId?: string };
   pendingCapture?: CaptureRequest;
@@ -168,12 +165,12 @@ export async function solvePhoto(photo: Blob, key: string, signal: AbortSignal):
   return value;
 }
 
-export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, isVoiceBusy: () => boolean) {
+export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, isVoiceBusy: () => boolean, onNext?: () => void) {
   const activeRun = useRef<Run | null>(null);
-  const callbacks = useRef({ onVoiceEvent, isVoiceBusy });
+  const callbacks = useRef({ onVoiceEvent, isVoiceBusy, onNext });
   const [snapshot, setSnapshot] = useState(emptySnapshot);
 
-  useEffect(() => { callbacks.current = { onVoiceEvent, isVoiceBusy }; }, [onVoiceEvent, isVoiceBusy]);
+  useEffect(() => { callbacks.current = { onVoiceEvent, isVoiceBusy, onNext }; }, [onVoiceEvent, isVoiceBusy, onNext]);
   useEffect(() => () => {
     const run = activeRun.current;
     activeRun.current = null;
@@ -198,9 +195,9 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
     if (run.running && !run.hold && (collecting || failed || !current || current.phase === "solved")) {
       const target = collecting?.editorCollection || failed?.problem.kind === "algorithm" ? "editor" : "statement";
       const entryId = collecting?.id ?? failed?.id;
-      if (run.captureControl?.entryId !== entryId || run.captureControl?.target !== target) {
-        run.captureControl = { id: crypto.randomUUID(), scanId: crypto.randomUUID(), entryId, target,
-          canAdvance: !!(collecting || failed) };
+      const canAdvance = !!failed || !!collecting && (collecting.problem.kind === "algorithm" || hasChoiceInput(collecting.problem));
+      if (run.captureControl?.entryId !== entryId || run.captureControl?.target !== target || run.captureControl?.canAdvance !== canAdvance) {
+        run.captureControl = { id: crypto.randomUUID(), scanId: crypto.randomUUID(), entryId, target, canAdvance };
       }
     } else {
       run.captureControl = undefined;
@@ -213,37 +210,40 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
       entries: Array.from(run.entries.values()), detectBusy: !!run.checking,
       keyRevision: run.keyRevision, autoPaused: run.blockedKey,
       pending: run.solving ? 1 : 0, message: run.message,
-      long: run.running && run.long ? run.long.progress : null,
+      long: run.running && collecting ? collectionProgress(collecting.editorCollection?.frames ?? collecting.collection?.frames ?? 0, !!run.checking) : null,
       hold: run.hold,
       captureControl: control && { id: control.id, target: control.target, scanId: control.scanId, canAdvance: control.canAdvance },
       manualCapture: run.manualCapture,
     });
   }
 
-  function resume(holdId: string) {
+  function nextQuestion(expectedHistoryId?: string) {
     const run = activeRun.current;
-    if (!run?.running || run.hold?.id !== holdId) return;
-    run.hold = undefined;
+    const entry = run?.currentId ? run.entries.get(run.currentId) : undefined;
+    if (!run?.running || !entry || (expectedHistoryId !== undefined && entry.historyId !== expectedHistoryId)) return false;
+
+    release(run);
+    run.checking = null;
+    run.solving = null;
+    const saved = finalizeEntryStatement(entry);
+    run.entries.set(entry.id, entry.phase === "solving"
+      ? { ...saved, phase: "failed", error: "已切换到下一题，本次解题已停止。" } : saved);
     run.currentId = null;
-    run.message = run.blockedKey ? "请设置 OpenAI 密钥后继续。" : "已继续检测。请对准下一题。";
+    run.hold = undefined;
+    run.captureControl = undefined;
+    run.pendingCapture = undefined;
+    run.manualCapture = undefined;
+    run.reviews.clear();
+    run.message = run.blockedKey ? "请设置 OpenAI 密钥后继续。" : "已切换到下一题，请对准新题的题干。";
+    callbacks.current.onNext?.();
     publish(run);
+    return true;
   }
 
-  useEffect(() => {
-    const hold = snapshot.hold;
-    if (!hold) return;
-    const checkDeadline = () => {
-      if (Date.now() >= hold.resumeAt) resume(hold.id);
-    };
-    const timer = window.setTimeout(() => resume(hold.id), Math.max(0, hold.resumeAt - Date.now()));
-    document.addEventListener("visibilitychange", checkDeadline);
-    window.addEventListener("pageshow", checkDeadline);
-    return () => {
-      window.clearTimeout(timer);
-      document.removeEventListener("visibilitychange", checkDeadline);
-      window.removeEventListener("pageshow", checkDeadline);
-    };
-  }, [snapshot.hold]);
+  function resume(holdId: string) {
+    const run = activeRun.current;
+    if (run?.hold?.id === holdId) nextQuestion();
+  }
 
   function isBusy() {
     return !!activeRun.current?.checking || isWorkflowBusy();
@@ -258,7 +258,7 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
     const prior = activeRun.current;
     const run: Run = {
       startedAt: new Date(), running: true, key, keyRevision: 0, blockedKey: false,
-      currentId: null, entries: new Map(), archived: new Map(), fragments: new Map(), announced: new Set(), reviews: new Map(), checking: null, solving: null,
+      currentId: null, entries: new Map(), archived: new Map(), announced: new Set(), reviews: new Map(), checking: null, solving: null,
       message: "自动扫描已开启。对准题目开头或完整题面，并保持手机稳定。",
     };
     activeRun.current = run;
@@ -270,7 +270,6 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
     const run = activeRun.current;
     if (!run?.running) return;
     run.running = false;
-    run.long = undefined;
     run.hold = undefined;
     run.checking?.abort();
     run.checking = null;
@@ -307,7 +306,6 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
     const entry = finalizeEntryStatement(collected);
     const controller = new AbortController();
     run.solving = controller;
-    run.long = undefined;
     run.message = entry.problem.editor?.coverage === "complete" ? "题面与编辑器已收录，正在解题。" : "正在解题…";
     run.entries.set(entry.id, { ...entry, phase: "solving", error: undefined, needsMore: undefined });
     publish(run);
@@ -334,10 +332,8 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
       const latest = run.entries.get(entry.id) ?? entry;
       const answer = { ...value, kind, options, title, statement: latest.statementTranscript, summary: summary || value.summary };
       run.entries.set(entry.id, { ...latest, phase: "solved", collection: undefined, answer });
-      run.fragments.delete(entry.id);
-      if (run.running) run.hold = { id: crypto.randomUUID(), resumeAt: Date.now() + answerHoldMs };
-      run.message = !run.running ? "扫描已结束。"
-        : entry.partialAnswer ? "解题完成。答案基于已收录内容，20 分钟后自动继续检测。" : "解题完成，20 分钟后自动继续检测。";
+      if (run.running) run.hold = { id: crypto.randomUUID() };
+      run.message = run.running ? entryMessage({ ...latest, phase: "solved" }) : "扫描已结束。";
       callbacks.current.onVoiceEvent({ type: "solved", entryId: entry.id, question: latest.problem, answer });
     } catch (error) {
       if (activeRun.current === run && !controller.signal.aborted) {
@@ -357,7 +353,7 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
   function retry(id: string) {
     const run = activeRun.current;
     const entry = run?.entries.get(id);
-    if (run?.key && !run.blockedKey && entry?.phase === "failed" && !isBusy()) {
+    if (run?.key && !run.blockedKey && entry?.phase === "failed" && (!run.running || entry.id === run.currentId) && !isBusy()) {
       startSolving(run, entry);
     }
   }
@@ -366,9 +362,7 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
     const collection = entry.editorCollection ?? startEditorCollection();
     run.entries.set(entry.id, { ...finalizeEntryStatement(entry), phase: "collecting", error: undefined, needsMore: undefined,
       partialAnswer: entry.problem.status !== "detected", editorCollection: collection });
-    const progress = startCollectionWindow(collection.frames, Date.now());
-    run.long = { entryId: entry.id, target: "editor", progress };
-    run.message = collectionMessage(progress, "editor");
+    run.message = collectionMessage(collectionProgress(collection.frames), "editor");
     publish(run);
   }
 
@@ -394,6 +388,15 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
     const entry = run?.currentId ? run.entries.get(run.currentId) : undefined;
     if (!run?.running || !run.key || run.blockedKey || entry?.phase !== "collecting" || isWorkflowBusy()) return;
     if (run.checking) return;
+    if (entry.problem.kind !== "algorithm") {
+      if (!hasChoiceInput(entry.problem)) {
+        run.message = "请继续收录题干和全部选项，再点「开始解题」。";
+        publish(run);
+        return;
+      }
+      solveReadyQuestion(run, entry);
+      return;
+    }
     if (!entry.editorCollection) {
       beginEditor(run, entry);
       return;
@@ -406,6 +409,10 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
 
   function handleCaptureRequest(request: CaptureRequest) {
     const run = activeRun.current;
+    if (request.action === "next_question") {
+      nextQuestion(request.id);
+      return;
+    }
     const control = run?.captureControl;
     if (!run?.running || run.blockedKey || control?.id !== request.id) return;
     const entry = run.currentId ? run.entries.get(run.currentId) : undefined;
@@ -443,57 +450,18 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
     publish(run);
   }
 
-  function tickCollection(canCapture: boolean, settling: boolean): number | null {
+  async function scanFrame(photo: Blob, manual: boolean, expectedEntryId?: string | null): Promise<FrameOutcome | null> {
     const run = activeRun.current;
-    const window = run?.long;
-    if (!run?.running || !run.key || !window || run.blockedKey || isWorkflowBusy() ||
-        !canCapture || settling || run.checking) return null;
-    const retry = dueCollectionRetry(window.progress, Date.now());
-    if (retry === null) return null;
-    window.timedRetry = retry;
-    window.progress = { ...window.progress, stage: "rescanning", retryAt: null };
-    run.message = collectionMessage(window.progress, window.target);
-    publish(run);
-    return retry;
-  }
+    if (!run?.running || !run.key || run.hold || isBusy() || (run.blockedKey && !manual) ||
+      (expectedEntryId !== undefined && run.currentId !== expectedEntryId)) return null;
 
-  function finishTimedScan(deadline: number, readable: boolean) {
-    const run = activeRun.current;
-    const window = run?.long;
-    if (!run?.running || !window || window.timedRetry !== deadline || window.progress.stage !== "rescanning") return;
-    window.timedRetry = undefined;
-    const wasRescanning = run.message === collectionMessage(window.progress, window.target);
-    window.progress = { ...window.progress, stage: readable ? "rescanned" : "rescan_failed" };
-    if (!run.blockedKey && (readable || wasRescanning)) {
-      run.message = collectionMessage(window.progress, window.target);
-    }
-    publish(run);
-  }
-
-  async function scanFrame(photo: Blob, manual: boolean, attachToCurrent = false, timedDeadline?: number): Promise<FrameOutcome | null> {
-    const run = activeRun.current;
-    if (!run?.running || !run.key || run.hold || isBusy() || (run.blockedKey && !manual)) return null;
-
-    const window = run.long;
-    if (timedDeadline !== undefined && window?.timedRetry !== timedDeadline) return null;
-    const previousProgress = window?.progress;
-    let recordingStartedAt: number | undefined;
     const controller = new AbortController();
     const key = run.key;
     run.checking = controller;
-    function beginRecording() {
-      if (!window || window !== run?.long || window.progress.stage === "recording") return;
-      recordingStartedAt = Date.now();
-      window.progress = recordCollectionFrame(window.progress);
-    }
-    if (timedDeadline === undefined) beginRecording();
     const previousEntry = run.currentId ? run.entries.get(run.currentId) : undefined;
     const editorEntry = previousEntry?.phase === "collecting" && previousEntry.editorCollection ? previousEntry : undefined;
-    // Until the changed view is confirmed, keep the previous answer in history.
-    if (!window && previousEntry?.phase === "solved") run.currentId = null;
-    if (window || manual || previousEntry?.phase !== "failed") {
-      run.message = window ? collectionMessage(window.progress, window.target)
-        : editorEntry ? "正在识别右侧编辑器…" : "正在识别题目…";
+    if (manual || previousEntry?.phase !== "failed") {
+      run.message = editorEntry ? "正在收录编辑器新画面…" : previousEntry ? "正在收录本题新画面…" : "正在识别题目…";
     }
     publish(run);
 
@@ -525,23 +493,26 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
         if (controller.signal.aborted || run.checking !== controller) throw new Error("扫描已取消。");
         return decisions;
       };
-      const path = editorEntry ? "/api/detect?part=editor" : "/api/detect?part=statement" +
-        (run.entries.size ? "&locate=1" : "");
+      const path = editorEntry ? "/api/detect?part=editor" : previousEntry
+        ? "/api/detect?part=statement&locate=1&current=" + previousEntry.problem.kind
+        : "/api/detect?part=statement&collect=1";
       const [value, image] = await Promise.all([analyzeRequest(path, key, photoForm(photo), controller.signal), preview]);
       if (activeRun.current !== run || !run.running || controller.signal.aborted) return null;
       if (editorEntry) {
         run.blockedKey = false;
         return await acceptEditorFrame(run, run.entries.get(editorEntry.id) ?? editorEntry, value, review);
       }
-      const recognition = readRecognition(value);
+      const recognition = readRecognition(value, previousEntry?.problem.kind);
       if (!recognition) throw new Error("未收到有效的题目识别结果。");
       run.blockedKey = false;
       if (recognition.status !== "detected" && recognition.status !== "partial") {
-        run.message = recognition.message || "未识别到完整题目。可以靠近题面并手动扫描题面。";
+        run.message = previousEntry ? "本帧没有读到新的题面，继续收录本题。"
+          : recognition.message || "未识别到完整题目。可以靠近题面并手动扫描题面。";
         return recognition.status === "unreadable" ? "unreadable" : "ignored";
       }
 
-      const outcome = await acceptRecognition(run, recognition, manual, attachToCurrent, beginRecording, review);
+      const outcome = await acceptRecognition(run, recognition, review);
+      if (activeRun.current !== run || run.checking !== controller || controller.signal.aborted) return null;
       const accepted = run.currentId ? run.entries.get(run.currentId) : undefined;
       if (image && outcome === "detected" && accepted && !accepted.statementPhoto) {
         run.entries.set(accepted.id, { ...accepted, statementPhoto: image });
@@ -557,13 +528,6 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
     } finally {
       if (run.checking === controller) {
         run.checking = null;
-      }
-      if (window && run.long === window && previousProgress && recordingStartedAt !== undefined) {
-        const wasRecording = run.message === collectionMessage(window.progress, window.target);
-        // Duplicate or unreadable frames keep the previous page's remaining time.
-        const pausedMs = timedDeadline === undefined ? Math.max(0, Date.now() - recordingStartedAt) : 0;
-        window.progress = restoreCollectionWindow(previousProgress, pausedMs);
-        if (wasRecording) run.message = collectionMessage(window.progress, window.target);
       }
       if (!run.checking) {
         const request = run.pendingCapture;
@@ -604,134 +568,65 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
 
     run.entries.set(entry.id, { ...entry, editorCollection: collection });
     if (collection.frames !== entry.editorCollection.frames) {
-      const progress = startCollectionWindow(collection.frames, Date.now());
-      run.long = { entryId: entry.id, target: "editor", progress };
-      run.message = collectionMessage(progress, "editor");
+      run.message = collectionMessage(collectionProgress(collection.frames), "editor");
     }
     return "detected";
   }
 
-  async function acceptRecognition(run: Run, recognition: Recognition, manual: boolean, attachToCurrent: boolean,
-    beginRecording: () => void, review: Review): Promise<FrameOutcome> {
-    const current = run.currentId ? run.entries.get(run.currentId) : undefined;
-    const hasOpening = !!recognition.identity && !!recognition.title.trim();
-    let found = hasOpening ? knownEntry(run, recognition) : undefined;
-    const canAttachToCurrent = current && (current.phase === "collecting" || current.needsMore);
-
-    if (attachToCurrent) {
-      if (!canAttachToCurrent) return "ignored";
-      const samePrintedHeading = !recognition.titleSource && !current.problem.titleSource && sameQuestionHeading(current.problem, recognition);
-      if (recognition.kind !== "algorithm" || (hasOpening && current.id !== found?.id && !samePrintedHeading)) {
-        run.message = "画面显示了另一道题。请用「手动扫描题面」切换题目。";
+  async function acceptRecognition(run: Run, frame: Recognition, review: Review): Promise<FrameOutcome> {
+    const entry = run.currentId ? run.entries.get(run.currentId) : undefined;
+    const observedText = frame.statement.trim() ? frame.statement : questionSections
+      .filter(section => section !== "template").map(section => frame.sections[section]).filter(Boolean).join("\n\n");
+    if (!entry) {
+      if (!observedText.trim() && !frame.options.length) {
+        run.message = "请对准要收录的题面。";
         return "ignored";
       }
-      found = current;
-    } else if (!hasOpening) {
-      const accepted = current && canAttachToCurrent
-        ? [{ ...current.problem, statement: current.statementTranscript }, ...(run.fragments.get(current.id) ?? [])] : undefined;
-      if (accepted && recognition.kind === "algorithm" &&
-        (hasFragment(accepted, recognition) || continuesQuestion(accepted, recognition))) {
-        found = current;
-      } else {
-        run.message = accepted
-          ? "无法确认这页属于本题。请保留上一页的几行，或点「补拍到本题」。"
-          : "请对准题干开头重新扫描，题号可以不入镜。";
-        return "ignored";
-      }
-    }
-
-    if (found?.problem.titleSource === "statement" && hasOpening && recognition.titleSource !== "statement") {
-      found = { ...found, problem: { ...found.problem, number: recognition.number, title: recognition.title,
-        titleSource: undefined, identity: recognition.identity },
-        answer: found.answer && { ...found.answer, title: recognition.title } };
-      run.entries.set(found.id, found);
-    }
-
-    const entry: ScanEntry = found ?? { id: crypto.randomUUID(), historyId: crypto.randomUUID(), savedAt: Date.now(), historyVersion: 0,
-      problem: recognition, phase: "collecting",
-      statementTranscript: recognition.kind === "algorithm" ? mergeStatementTranscript("", recognition.statement) : recognition.statement };
-    let baseline = entry.statementTranscript;
-    if (found && recognition.kind !== "algorithm") {
-      const changes = statementConflicts(baseline, recognition.statement, recognition.boxes);
-      if (changes.length) {
-        const accepted = await review(entry.id, changes);
-        if (accepted.size) {
-          const revised = applyStatementChoices(baseline, recognition.statement, changes, accepted).current;
-          const options = entry.problem.options.map(o => {
-            const observed = recognition.options.find(n => n.label === o.label);
-            if (!observed || observed.text === o.text) return o;
-            const covered = [...accepted].some(c => c.old.includes(o.text) && c.incoming.includes(observed.text));
-            return covered ? observed : o;
-          });
-          run.currentId = entry.id;
-          startSolving(run, { ...entry, problem: { ...entry.problem, statement: revised, options }, statementTranscript: revised });
-          return "detected";
-        }
-      }
-    }
-    if (found?.phase === "collecting" && recognition.kind === "algorithm") {
-      const changes = statementConflicts(baseline, recognition.statement, recognition.boxes);
-      if (changes.length) {
-        const decisions = await review(entry.id, changes);
-        if (activeRun.current !== run || !run.running || run.checking?.signal.aborted) return "ignored";
-        const result = applyStatementChoices(baseline, recognition.statement, changes, decisions);
-        baseline = result.current;
-        recognition = { ...recognition, statement: result.frame };
-      }
-    }
-    run.currentId = entry.id;
-    if (run.long?.entryId !== entry.id) run.long = undefined;
-    const fragments = run.fragments.get(entry.id) ?? [entry.problem];
-    const statementTranscript = found ? mergeStatementTranscript(baseline, recognition.statement,
-      entry.problem.continuation === "before" && recognition.continuation === "after") : entry.statementTranscript;
-    const newTranscript = statementTranscript !== entry.statementTranscript;
-    const isNewEvidence = newTranscript || (!recognition.statement.trim() && !hasFragment([entry.problem, ...fragments], recognition));
-    const canResume = found?.phase === "failed" && found.needsMore && isNewEvidence;
-    if (found && found.phase !== "collecting" && !canResume) {
-      run.message = entryMessage(found);
-      const problem = !found.problem.number && recognition.number ? { ...found.problem, number: recognition.number } : found.problem;
-      if (manual && found.phase === "failed" && recognition.status === "detected") {
-        const next = problemFromFullFrame(problem, recognition);
-        startSolving(run, { ...found, problem: next, statementTranscript, partialAnswer: false });
-      } else if (problem !== found.problem) run.entries.set(found.id, { ...found, problem });
+      const title = frame.title.trim() || Array.from(observedText.trim().split(/\r?\n/, 1)[0]).slice(0, 80).join("") || "未命名题目";
+      const problem: Recognition = { ...frame, title, titleSource: frame.title.trim() ? frame.titleSource : "statement",
+        statement: observedText };
+      const id = crypto.randomUUID();
+      run.currentId = id;
+      saveCollection(run, { id, historyId: crypto.randomUUID(), savedAt: Date.now(), historyVersion: 0, problem,
+        phase: "collecting", statementTranscript: mergeStatementTranscript("", observedText) }, 1);
       return "detected";
     }
 
-    if (!found) {
-      if (recognition.kind === "algorithm") saveCollection(run, entry, [recognition], 1);
-      else solveReadyQuestion(run, entry);
-      return "detected";
+    let previousText = entry.statementTranscript;
+    let incomingText = observedText;
+    const conflicts = statementConflicts(previousText, incomingText, frame.boxes);
+    if (conflicts.length) {
+      const decisions = await review(entry.id, conflicts);
+      if (activeRun.current !== run || !run.running || run.currentId !== entry.id) return "ignored";
+      const chosen = applyStatementChoices(previousText, incomingText, conflicts, decisions);
+      previousText = chosen.current;
+      incomingText = chosen.frame;
     }
 
-    if (canResume && recognition.status === "detected") {
-      const problem = problemFromFullFrame(entry.problem, recognition);
-      saveCollection(run, { ...entry, problem, statementTranscript, phase: "collecting", needsMore: undefined, error: undefined,
-        editorCollection: undefined }, [recognition], 1);
+    const previous = entry.problem;
+    const statement = mergeStatementTranscript(previousText, incomingText,
+      previous.continuation === "before" && frame.continuation === "after");
+    const sections = { ...previous.sections };
+    for (const key of questionSections) {
+      if (frame.sections[key]) sections[key] = mergeStatementTranscript(sections[key], frame.sections[key]);
+    }
+    const options = mergeChoiceOptions(previous.options, frame.options);
+    const complete = previous.status === "detected" || frame.status === "detected";
+    const newTitle = previous.titleSource === "statement" && frame.title.trim() && !frame.titleSource;
+    const number = previous.number || frame.number;
+    const changed = statement !== entry.statementTranscript || options !== previous.options || newTitle ||
+      number !== previous.number || (complete && previous.status !== "detected") ||
+      questionSections.some(key => sections[key] !== previous.sections[key]);
+    if (!changed) {
+      run.message = entry.phase === "failed" ? entryMessage(entry) : "本屏已收录，继续翻页即可。";
       return "detected";
     }
-
-    if (!isNewEvidence) {
-      if (!run.long && current?.id !== entry.id) saveCollection(run, entry, fragments, entry.collection?.frames ?? 1);
-      if (recognition.status === "detected" && entry.problem.status !== "detected") {
-        const updated = run.entries.get(entry.id) ?? entry;
-        const problem = problemFromFullFrame(entry.problem, entry.problem);
-        run.entries.set(entry.id, { ...updated, problem, collection: updated.collection
-          ? { ...updated.collection, missing: [] } : undefined });
-      }
-      run.message = "当前画面内容已收录，已跳过重复内容。";
-      return "detected";
-    }
-
-    // Both devices and the solver use the same reconciled transcript.
-    beginRecording();
-    const complete = entry.problem.status === "detected" || recognition.status === "detected";
-    const problem: Recognition = { ...entry.problem, statement: statementTranscript,
-      status: complete ? "detected" : "partial", missing: complete ? [] : recognition.missing,
-      number: entry.problem.number || recognition.number,
-      continuation: complete ? "none" : recognition.continuation };
-    const evidence = [...fragments.slice(-7), recognition];
-    saveCollection(run, { ...entry, problem, statementTranscript, phase: "collecting", needsMore: undefined,
-      error: undefined }, evidence, (entry.collection?.frames ?? 0) + 1);
+    const problem: Recognition = { ...previous, number, statement, sections, options,
+      title: newTitle ? frame.title : previous.title, titleSource: newTitle ? undefined : previous.titleSource,
+      status: complete ? "detected" : "partial", continuation: complete ? "none" : frame.continuation,
+      missing: complete ? [] : frame.missing };
+    saveCollection(run, { ...entry, problem, statementTranscript: statement, phase: "collecting",
+      error: undefined, needsMore: undefined, editorCollection: undefined }, (entry.collection?.frames ?? 1) + 1);
     return "detected";
   }
 
@@ -744,8 +639,8 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
   }
 
   return {
-    snapshot, start, stop, resume, pauseDetection, replaceKey, scanFrame, retry, isBusy, isWorkflowBusy,
-    tickCollection, finishTimedScan, finishManualScan, finishCurrentCollection, skipEditor, handleCaptureRequest,
+    snapshot, start, stop, resume, nextQuestion, pauseDetection, replaceKey, scanFrame, retry, isBusy, isWorkflowBusy,
+    finishManualScan, finishCurrentCollection, skipEditor, handleCaptureRequest,
   };
 }
 
@@ -757,72 +652,45 @@ function finalizeEntryStatement(entry: ScanEntry): ScanEntry {
     answer: entry.answer && { ...entry.answer, statement: transcript } };
 }
 
-function problemFromFullFrame(previous: Recognition, observed: Recognition): Recognition {
-  const keepTemplate = !observed.sections.template && observed.editor?.coverage !== "complete";
-  return { ...observed, status: "detected", continuation: "none", missing: [],
-    title: previous.title, titleSource: previous.titleSource, identity: previous.identity, number: previous.number || observed.number,
-    summary: observed.summary || previous.summary,
-    sections: { ...observed.sections, template: keepTemplate ? previous.sections.template : observed.sections.template },
-    editor: keepTemplate && previous.editor?.coverage === "complete" ? previous.editor : observed.editor ?? previous.editor,
-  };
+function hasChoiceInput(problem: Recognition) {
+  return !!problem.statement.trim() && problem.options.length >= 2 &&
+    problem.options.every((option, index) => option.label === String.fromCharCode(65 + index));
+}
+
+function mergeChoiceOptions(previous: ChoiceOption[], observed: ChoiceOption[]) {
+  if (!observed.length) return previous;
+  const byLabel = new Map(previous.map(option => [option.label, option]));
+  let changed = false;
+  for (const option of observed) {
+    const old = byLabel.get(option.label);
+    if (old && old.text.includes(option.text)) continue;
+    const text = !old || option.text.includes(old.text) ? option.text : mergeStatementTranscript(old.text, option.text);
+    if (old?.text === text) continue;
+    byLabel.set(option.label, { label: option.label, text });
+    changed = true;
+  }
+  return changed ? [...byLabel.values()].sort((a, b) => a.label.localeCompare(b.label)) : previous;
 }
 
 function entryMessage(entry: ScanEntry) {
-  if (entry.phase === "collecting") return "请继续向下滚动，尽量保留上一屏的几行。";
-  if (entry.phase === "solved") return entry.partialAnswer ? "解题完成。答案基于已收录内容。" : "解题完成。请对准下一题。";
+  if (entry.phase === "collecting") return "正在收录本题，可以继续翻页。";
+  if (entry.phase === "solved") return entry.partialAnswer ? "解题完成。答案基于已收录内容，点「下一题」切换。" : "解题完成。点「下一题」切换。";
   if (entry.phase === "failed") {
     return entry.needsMore ? "题面仍缺少必要信息。请继续下滑或补拍本题。" : "本次解题未完成。可用已收录题面重新解题。";
   }
   return "正在解题…";
 }
 
-function saveCollection(run: Run, entry: ScanEntry, fragments: Recognition[], frames: number) {
-  run.fragments.set(entry.id, fragments);
+function saveCollection(run: Run, entry: ScanEntry, frames: number) {
   const { sections, missing } = entry.problem;
   const updated = { ...entry, collection: { frames, sections, missing } };
   run.entries.set(entry.id, updated);
-  const progress = startCollectionWindow(frames, Date.now());
-  run.long = { entryId: entry.id, progress };
-  run.message = collectionMessage(progress);
+  run.message = collectionMessage(collectionProgress(frames));
 }
 
 function release(run: Run) {
   run.checking?.abort();
   run.solving?.abort();
-}
-
-function knownEntry(run: Run, problem: Recognition) {
-  return Array.from(run.entries.values()).reverse().find(entry => {
-    const existing = entry.problem;
-    const bothNumbered = !!existing.number && !!problem.number;
-    if (existing.kind !== problem.kind || (bothNumbered && !sameQuestionNumber(existing.number, problem.number))) return false;
-    if (problem.kind !== "algorithm") {
-      const sameOptions = existing.options.length === problem.options.length && existing.options.every((o,i) =>
-        o.label === problem.options[i].label && questionText(o.text) === questionText(problem.options[i].text));
-      if (sameOptions && questionText(existing.statement) === questionText(problem.statement)) return true;
-      const stem = (s: string) => questionText(s.split(/(?:^|\n)\s*A[.、:：)）]\s*/u)[0]);
-      return bothNumbered && sameQuestionHeading(existing, problem) &&
-        (sameOptions || (!!stem(existing.statement) && stem(existing.statement) === stem(problem.statement)));
-    }
-    const sameTitle = sameQuestionHeading(existing, problem);
-    if (bothNumbered) return sameTitle;
-    if (!sameTitle && existing.titleSource !== "statement" && problem.titleSource !== "statement") return false;
-    const body = questionText(problem.statement);
-    if (!body) return false;
-    const accepted = [{ ...existing, statement: entry.statementTranscript }, ...(run.fragments.get(entry.id) ?? [])];
-    if (accepted.some(fragment => questionText(fragment.statement) === body)) return true;
-    // A shared title or introductory line can occur on two different unnumbered questions.
-    if (existing.status === "detected" && problem.status === "detected") return false;
-    if (hasFragment(accepted, problem)) return true;
-    if (entry.id !== run.currentId || (entry.phase !== "collecting" && !entry.needsMore)) return false;
-    if (accepted.some(fragment => !!fragment.statement.trim() && hasFragment([problem], fragment))) return true;
-    return (problem.continuation === "before" || problem.continuation === "both") &&
-      ((sameTitle && !existing.titleSource && !problem.titleSource) || continuesQuestion(accepted, problem));
-  });
-}
-
-function questionText(value: string) {
-  return value.normalize("NFKC").replace(/\s+/g, "");
 }
 
 function photoForm(photo: Blob) {
@@ -864,21 +732,20 @@ function isOptions(value: unknown): value is ChoiceOption[] {
     /^[A-Z]$/.test(option.label) && typeof option.text === "string" && !!option.text.trim());
 }
 
-function readRecognition(value: unknown): Recognition | null {
+function readRecognition(value: unknown, currentKind?: QuestionKind): Recognition | null {
   if (!isObject(value) || !["detected", "partial", "unreadable", "not_algorithm"].includes(String(value.status)) ||
-    !["number", "title", "identity", "statement", "summary", "message"].every(key => typeof value[key] === "string") ||
-    (value.status === "detected" && !(value.title && value.identity && value.statement))) return null;
-  const kind = value.kind ?? "algorithm";
-  if (kind !== "algorithm" && (!isChoiceKind(kind) || (value.status === "detected" &&
-    (!isOptions(value.options) || value.options.length < 2)))) return null;
+    !["number", "title", "identity", "statement", "summary", "message"].every(key => typeof value[key] === "string")) return null;
+  const kind = currentKind ?? value.kind ?? "algorithm";
+  if (kind !== "algorithm" && !isChoiceKind(kind)) return null;
+  const options = isOptions(value.options) ? value.options : [];
+  if (value.status === "detected" && ((!value.statement && !currentKind) || (kind !== "algorithm" && options.length < 2))) return null;
   const observed = isObject(value.sections) ? value.sections : {};
   const sections = Object.fromEntries(questionSections.map(section =>
     [section, typeof observed[section] === "string" ? observed[section] : ""])) as QuestionSections;
-  if (value.status === "partial" && (kind !== "algorithm" || (!value.statement && !Object.values(sections).some(Boolean)))) return null;
+  if ((value.status === "partial" || value.status === "detected") && !value.statement && !options.length && !Object.values(sections).some(Boolean)) return null;
   const missing = Array.isArray(value.missing) ? value.missing.filter((item): item is string => typeof item === "string" && !!item.trim()) : [];
   const continuation = ["none", "before", "after", "both", "unknown"].includes(String(value.continuation))
     ? value.continuation : "unknown";
   const editor = isObject(value.editor) ? readEditor(value.editor.mode, value.editor.coverage) : undefined;
-  return { ...value, kind, options: isOptions(value.options) ? value.options : [], sections, missing, continuation, editor,
-    explicitlyAttached: undefined } as Recognition;
+  return { ...value, kind, options, sections, missing, continuation, editor } as Recognition;
 }

@@ -15,12 +15,13 @@ type ScannerProps = {
   detectBusy: boolean;
   autoPaused: boolean;
   holding: boolean;
-  onResume: () => void;
+  questionId: string | null;
+  onNextQuestion: () => void;
   collecting: boolean;
+  choiceCapture: boolean;
   editorCapture: boolean;
   editorHasFrames: boolean;
   onSkipEditor: () => void;
-  canSupplement: boolean;
   onRetryAnswer?: () => void;
   workflowBusy: boolean;
   workflowMessage: string;
@@ -32,14 +33,12 @@ type ScannerProps = {
   onConnectDisplay: () => void;
   onOpenHistory: () => void;
   displayConnected: boolean;
-  onCollectionTick: (canCapture: boolean, settling: boolean) => number | null;
-  onTimedScanFinished: (deadline: number, readable: boolean) => void;
   manualCapture?: ManualCaptureRequest;
   onManualScanFinished: (scanId: string) => void;
   onFinishCollection: () => void;
   onTestVoice: () => void;
   message: string;
-  onFrame: (photo: Blob, manual: boolean, attachToCurrent?: boolean, timedDeadline?: number) => Promise<FrameOutcome | null>;
+  onFrame: (photo: Blob, manual: boolean, expectedEntryId?: string | null) => Promise<FrameOutcome | null>;
   onStart: () => void;
   onStop: () => void;
   onExit: () => void;
@@ -122,16 +121,17 @@ export function leaveScannerFullscreen() {
   }
 }
 
-export default function Scanner({ enabled, running, split, detectBusy, autoPaused, holding, onResume, collecting, editorCapture, editorHasFrames, onSkipEditor, canSupplement, onRetryAnswer, keyRevision,
+export default function Scanner({ enabled, running, split, detectBusy, autoPaused, holding, questionId, onNextQuestion, collecting, choiceCapture, editorCapture, editorHasFrames, onSkipEditor, onRetryAnswer, keyRevision,
   workflowBusy, workflowMessage,
   voiceAvailable, voiceEnabled, voiceMessage, onConfigureVoice, onTestVoice, onConnectDisplay, onOpenHistory, displayConnected,
-  onCollectionTick, onTimedScanFinished, manualCapture, onManualScanFinished, onFinishCollection,
+  manualCapture, onManualScanFinished, onFinishCollection,
   message, onFrame, onStart, onStop, onExit, onConfigureKey }: ScannerProps) {
   const video = useRef<HTMLVideoElement>(null);
   const sessionGate = useRef<AutoScanGate | null>(null);
+  const lastSubmittedFrame = useRef<FrameFingerprint | null>(null);
   const frameReader = useRef<ReturnType<typeof makeFrameReader> | undefined>(undefined);
   const captureLock = useRef(false);
-  const workflowRevision = useRef(0);
+  const captureRevision = useRef(0);
   const zoomRequest = useRef<MediaStreamTrack | null>(null);
   const zoomRevision = useRef(0);
   const [cameraAttempt, setCameraAttempt] = useState(0);
@@ -143,8 +143,11 @@ export default function Scanner({ enabled, running, split, detectBusy, autoPause
   const lastManualScan = useRef<string | undefined>(undefined);
   const digitalZoom = zoom.mode === "digital" ? zoom.value / zoom.base : 1;
 
-  useEffect(() => {
-    if (!enabled || !running) return;
+  useLayoutEffect(() => {
+    if (!enabled || !running) {
+      lastSubmittedFrame.current = null;
+      return;
+    }
     const gate = new AutoScanGate();
     sessionGate.current = gate;
     return () => {
@@ -153,9 +156,18 @@ export default function Scanner({ enabled, running, split, detectBusy, autoPause
   }, [enabled, running, keyRevision, holding, editorCapture]);
 
   useLayoutEffect(() => {
-    workflowRevision.current++;
+    captureRevision.current++;
     sessionGate.current?.resetObservation();
   }, [workflowBusy]);
+
+  useLayoutEffect(() => {
+    if (questionId !== null) return;
+    captureRevision.current++;
+    // Give the user time to move the camera off the previous question.
+    // A manual capture can still start a new entry from the same view.
+    sessionGate.current?.resetScene(lastSubmittedFrame.current);
+    setCaptureError("");
+  }, [questionId]);
 
   useEffect(() => {
     const preview = video.current;
@@ -300,12 +312,12 @@ export default function Scanner({ enabled, running, split, detectBusy, autoPause
     return frameReader.current?.(preview, digitalZoom, frameViewport(preview), focusStatement) ?? null;
   }
 
-  async function submitFrame(preview: HTMLVideoElement, gate: AutoScanGate, fingerprint: FrameFingerprint | null, manual: boolean, attachToCurrent?: boolean, timedDeadline?: number) {
+  async function submitFrame(preview: HTMLVideoElement, gate: AutoScanGate, fingerprint: FrameFingerprint | null, manual: boolean) {
     if (holding || workflowBusy || captureLock.current || zoomRequest.current || sessionGate.current !== gate || !canReadFrame(preview)) return;
 
     const stream = preview.srcObject;
     const revision = zoomRevision.current;
-    const workflow = workflowRevision.current;
+    const generation = captureRevision.current;
     captureLock.current = true;
     setCapturing(true);
     setCaptureError("");
@@ -313,22 +325,19 @@ export default function Scanner({ enabled, running, split, detectBusy, autoPause
 
     try {
       const photo = await capturePhoto(preview, digitalZoom, frameViewport(preview), editorCapture);
-      if (workflow !== workflowRevision.current || revision !== zoomRevision.current || sessionGate.current !== gate || !preview.isConnected ||
+      if (generation !== captureRevision.current || revision !== zoomRevision.current || sessionGate.current !== gate || !preview.isConnected ||
           preview.srcObject !== stream || !canReadFrame(preview)) return;
-      outcome = await onFrame(photo, manual, attachToCurrent, timedDeadline);
+      lastSubmittedFrame.current = fingerprint;
+      outcome = await onFrame(photo, manual, questionId);
     } catch (error) {
       outcome = "retry";
-      if (sessionGate.current === gate) {
+      if (generation === captureRevision.current && sessionGate.current === gate) {
         setCaptureError(error instanceof Error ? error.message : "未能拍下取景画面，请重试。");
       }
     } finally {
       captureLock.current = false;
-      if (outcome && revision === zoomRevision.current && sessionGate.current === gate) {
-        // During collection, the stage timer owns retries of an unchanged unreadable frame.
-        const gateOutcome = collecting && outcome === "unreadable" ? "ignored" : outcome;
-        gate.complete(fingerprint, gateOutcome, performance.now());
-      }
-      if (timedDeadline !== undefined) onTimedScanFinished(timedDeadline, outcome === "detected" || outcome === "ignored");
+      const current = generation === captureRevision.current && revision === zoomRevision.current && sessionGate.current === gate;
+      if (outcome && current) gate.complete(fingerprint, outcome, performance.now());
       if (preview.isConnected) setCapturing(false);
     }
   }
@@ -345,9 +354,9 @@ export default function Scanner({ enabled, running, split, detectBusy, autoPause
     const fingerprint = canCapture ? getFingerprint(preview) : null;
     if (manualCapture) {
       if (canCapture && lastManualScan.current !== manualCapture.scanId) {
-        const { scanId, action } = manualCapture;
+        const { scanId } = manualCapture;
         lastManualScan.current = scanId;
-        void submitFrame(preview, gate, fingerprint, true, action === "scan_statement" && collecting)
+        void submitFrame(preview, gate, fingerprint, true)
           .finally(() => onManualScanFinished(scanId));
       }
       return;
@@ -355,10 +364,7 @@ export default function Scanner({ enabled, running, split, detectBusy, autoPause
     const now = performance.now();
     if (fingerprint && gate.shouldScan(fingerprint, now, collecting)) {
       void submitFrame(preview, gate, fingerprint, false);
-      return;
     }
-    const deadline = onCollectionTick(canCapture, canCapture && gate.isSettling(now));
-    if (deadline !== null) void submitFrame(preview, gate, fingerprint, false, false, deadline);
   });
 
   useEffect(() => {
@@ -367,12 +373,11 @@ export default function Scanner({ enabled, running, split, detectBusy, autoPause
     return () => window.clearInterval(interval);
   }, [enabled, running, autoPaused, holding, workflowBusy, camera.status]);
 
-  function takePhoto(attachToCurrent?: boolean) {
+  function takePhoto() {
     const preview = video.current;
     const gate = sessionGate.current;
-    if (!enabled || !running || holding || workflowBusy || !gate || detectBusy || captureLock.current || !canReadFrame(preview)
-      || (attachToCurrent && !collecting && !canSupplement)) return;
-    void submitFrame(preview, gate, getFingerprint(preview), true, attachToCurrent);
+    if (!enabled || !running || holding || workflowBusy || !gate || detectBusy || captureLock.current || !canReadFrame(preview)) return;
+    void submitFrame(preview, gate, getFingerprint(preview), true);
   }
 
   function stopDetection() {
@@ -483,22 +488,18 @@ export default function Scanner({ enabled, running, split, detectBusy, autoPause
             onClick={onRetryAnswer} disabled={reading || workflowBusy || autoPaused}>重新解题</button>}
           {running ? (
             <>
-              {holding && <button type="button" className="scanner-button scanner-primary" onClick={onResume}>继续检测</button>}
-              {!holding && !editorCapture && (collecting || canSupplement) && (
-                <button type="button" className="scanner-button scanner-primary scanner-manual" onClick={() => takePhoto(true)} disabled={manualDisabled}>
-                  <ScanLine size={18} aria-hidden="true" /> 补拍到本题
-                </button>
-              )}
-              {!holding && <button type="button" className="scanner-button scanner-neutral scanner-manual" onClick={() => takePhoto()} disabled={manualDisabled}>
+              {!holding && <button type="button" className="scanner-button scanner-neutral scanner-manual" onClick={takePhoto} disabled={manualDisabled}>
                 {reading ? <LoaderCircle size={18} className="scanner-spin" aria-hidden="true" />
                   : <Camera size={18} aria-hidden="true" />} {editorCapture ? "手动扫描编辑器" : "手动扫描题面"}
               </button>}
-              {collecting && (!editorCapture || editorHasFrames) && <button type="button" className="scanner-button scanner-neutral scanner-manual"
+              {collecting && (!editorCapture || editorHasFrames) && <button type="button" className="scanner-button scanner-primary scanner-manual"
                 onClick={onFinishCollection} disabled={manualDisabled || autoPaused}>
-                {editorCapture ? "编辑器已到底，解题" : "题面已收完，收录编辑器"}
+                {choiceCapture ? "开始解题" : editorCapture ? "编辑器已到底，解题" : "题面已收完，收录编辑器"}
               </button>}
               {editorCapture && !editorHasFrames && <button type="button" className="scanner-button scanner-neutral scanner-manual"
                 onClick={onSkipEditor} disabled={manualDisabled || autoPaused}>无编辑器，解题</button>}
+              {questionId && <button type="button" className={holding ? "scanner-button scanner-primary" : "scanner-button scanner-neutral"}
+                onClick={onNextQuestion}>下一题</button>}
               <button type="button" className="scanner-button scanner-neutral scanner-stop" onClick={stopDetection}>
                 <Square size={16} aria-hidden="true" /> 结束扫描
               </button>
