@@ -1,5 +1,3 @@
-import { leadingIndent, maxIndentLevels, tabColumns } from "./code-indent";
-
 type PythonStatement = {
   raw: string;
   code: string;
@@ -174,16 +172,11 @@ function withoutPythonLiterals(code: string) {
 export function inspectPythonProgram(source: string) {
   const normalized = source.replace(/\r\n?/g, "\n");
   const root = pythonStatements(normalized);
-  const overLimit = normalized.split("\n").findIndex(line => leadingIndent(line).columns > maxIndentLevels * tabColumns);
-  let excessIndentLine = overLimit === -1 ? undefined : overLimit + 1;
   const definitions: PythonDefinition[] = [];
   const classes: string[] = [];
 
-  function collect(block: PythonStatement[], scope: string, level: number) {
+  function collect(block: PythonStatement[], scope: string) {
     for (const statement of block) {
-      if (level > maxIndentLevels && statement.code && (!excessIndentLine || statement.line < excessIndentLine)) {
-        excessIndentLine = statement.line;
-      }
       const type = classHeader.exec(statement.code);
       const func = functionHeader.exec(statement.code);
       const name = type?.[1] ?? func?.[1];
@@ -192,7 +185,7 @@ export function inspectPythonProgram(source: string) {
       if (func) definitions.push({
         name: func[1], scope, topLevel: !scope && statement.indent === 0, hasSelf: !!func[2],
       });
-      collect(statement.body, nested, level + 1);
+      collect(statement.body, nested);
     }
   }
 
@@ -229,9 +222,9 @@ export function inspectPythonProgram(source: string) {
     }
   }
 
-  collect(root, "", 0);
+  collect(root, "");
   execution(root.filter(statement => statement.indent === 0), "module");
-  return { definitions, classes, moduleCalls, guardedCalls, moduleIo, executableIo, excessIndentLine };
+  return { definitions, classes, moduleCalls, guardedCalls, moduleIo, executableIo };
 }
 
 /**

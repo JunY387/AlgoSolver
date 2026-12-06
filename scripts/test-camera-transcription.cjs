@@ -151,61 +151,59 @@ test("indent guides preserve source text and use four-column tab stops", () => {
   assert.equal(markup.replace(/<[^>]+>/g, ""), text);
 });
 
-test("short indentation cannot hide a fourth nested suite, and continuations obey the same visual limit", () => {
-  const { inspectPythonProgram } = appModule("python-template-guard.ts");
-  const nested = "def f():\n  if x:\n    if y:\n      if z:\n        return 1";
-  assert.equal(inspectPythonProgram(nested).excessIndentLine, 5);
-  assert.equal(inspectPythonProgram("x = (\r\n\t\t\t 1\r\n)").excessIndentLine, 2);
-  assert.equal(inspectPythonProgram("x = (\n\t\t\t1\n)").excessIndentLine, undefined);
-});
-
-test("both solve routes retry deep code and only serve an answer within the limit", async t => {
+test("both solve routes request three levels at generation time and never reject an answer for indentation", async t => {
+  const normal = "def first(xs):\n    for x in xs:\n        if x > 0:\n            return x\n    return 0";
+  const deep = normal.replace("            return x", "            if x:\n                return x");
   const question = { title: "首个正数", number: "", statement: "返回第一个正数，若无则返回零。", kind: "algorithm",
     template: "def first(xs):\n    pass", editor: { mode: "function", coverage: "complete" }, options: [], summary: "" };
-  const valid = "def first(xs):\n    for x in xs:\n        if x > 0:\n            return x\n    return 0";
-  const deep = valid.replace("            return x", "            if x:\n                return x");
   const report = { ...question, status: "solved", selectedOptions: [], editorMode: "function", editorCoverage: "complete",
-    summary: "查找正数。", approach: "从左到右遍历，找到正数即返回。", complexity: "时间 O(n)，空间 O(1)。", message: "" };
+    summary: "查找正数。", approach: "从左到右遍历。", complexity: "O(n)", message: "" };
   for (const photo of [false, true]) {
     await t.test(photo ? "photo" : "recognized", async t => {
-      for (const [label, validAttempt] of [["first answer", 1], ["corrected answer", 2], ["independent answer", 3], ["three invalid answers", 0]]) {
-        await t.test(label, async t => {
-          const calls = [];
-          t.mock.method(globalThis, "fetch", async (_url, init) => {
-            calls.push(JSON.parse(init.body));
-            assert.ok(calls.length <= 3);
-            return modelResponse({ ...report, code: calls.length === validAttempt ? valid : deep });
-          });
-          const form = new FormData();
-          form.set("photo", new Blob([Buffer.from(png, "base64")], { type: "image/png" }), "camera.png");
-          const headers = new Headers({ "x-openai-key": key });
-          if (!photo) headers.set("content-type", "application/json");
-          const path = photo ? "/api/solve" : "/api/solve-recognized";
-          const request = new Request(site + path, { method: "POST", headers, body: photo ? form : JSON.stringify(question) });
-          const response = await (photo ? solvePhoto : solve)(request);
-          const result = await response.json();
-          assert.equal(calls.length, validAttempt || 3);
-          assert.match(calls[0].instructions, /时间复杂度/);
-          if (calls[1]) {
-            assert.match(calls[1].instructions, /第 5 行超过 3 层/);
-            assert.deepEqual(JSON.parse(calls[1].input[0].content.at(-1).text), { previousCandidateCode: deep });
-          }
-          if (calls[2]) {
-            assert.match(calls[2].instructions, /重新设计独立解法/);
-            assert.deepEqual(calls[2].input[0].content[0], calls[0].input[0].content[0]);
-            assert.deepEqual(JSON.parse(calls[2].input[0].content.at(-1).text), { previousApproach: report.approach });
-          }
-          assert.equal(response.status, validAttempt ? 200 : 502);
-          if (validAttempt) assert.equal(result.code, valid);
-          else {
-            assert.match(result.error, /已尝试 3 份答案/);
-            assert.match(result.error, /第 5 行超过 3 层/);
-            assert.equal(result.code, undefined);
-          }
-        });
-      }
+      const calls = [];
+      t.mock.method(globalThis, "fetch", async (_url, init) => {
+        const call = JSON.parse(init.body);
+        calls.push(call);
+        const format = call.text.format;
+        assert.equal(format.strict, true);
+        const pattern = new RegExp(format.schema.properties.code.pattern);
+        assert.ok(pattern.test(normal) && pattern.test("") && pattern.test(normal + "\n\n"));
+        for (const code of [deep, normal + "\n\tx = 0", normal + "\n  x = 0"]) assert.equal(pattern.test(code), false);
+        // Even a nonconforming provider response must not revive the old HTTP 502 path.
+        return modelResponse({ ...report, code: deep });
+      });
+      const form = new FormData();
+      form.set("photo", new Blob([Buffer.from(png, "base64")], { type: "image/png" }), "camera.png");
+      const headers = new Headers({ "x-openai-key": key });
+      if (!photo) headers.set("content-type", "application/json");
+      const path = photo ? "/api/solve" : "/api/solve-recognized";
+      const request = new Request(site + path, { method: "POST", headers, body: photo ? form : JSON.stringify(question) });
+      const response = await (photo ? solvePhoto : solve)(request);
+      const result = await response.json();
+      assert.equal(response.status, 200, result.error);
+      assert.equal(result.code, deep);
+      assert.equal(calls.length, 1);
     });
   }
+});
+
+test("existing template whitespace remains representable without admitting arbitrary new levels", async t => {
+  const template = "def f(x):\n\tif x:\n\t\tif x > 1:\n\t\t\tif x > 2:\n\t\t\t\treturn x\n\treturn 0";
+  const question = { title: "阈值", number: "", kind: "algorithm", options: [], summary: "阈值。",
+    statement: "大于二时返回原值，否则返回零。", template, editor: { mode: "function", coverage: "complete" } };
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    const pattern = new RegExp(JSON.parse(init.body).text.format.schema.properties.code.pattern);
+    assert.ok(pattern.test(template));
+    assert.equal(pattern.test(template + "\n\t\t\t\t\treturn x"), false);
+    assert.equal(pattern.test(template + "\n                return x"), false);
+    return modelResponse({ ...question, status: "solved", approach: "逐级判断。", complexity: "O(1)",
+      selectedOptions: [], message: "", code: template });
+  });
+  const response = await solve(new Request(site + "/api/solve-recognized", {
+    method: "POST", headers: { "content-type": "application/json", "x-openai-key": key }, body: JSON.stringify(question),
+  }));
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).code, template);
 });
 
 test("BISHI13 can recover with a shallow modular solution and the captured stdin loop", async t => {
@@ -229,10 +227,10 @@ test("BISHI13 can recover with a shallow modular solution and the captured stdin
     "    a = line.split()",
     "    print(\"YES\" if good(a[0]) else \"NO\")",
   ].join("\n");
-  const deep = "def candidate(s):\n    for x in s:\n        if x:\n            if s:\n                return x";
+  const compact = alternative.replace("sum(map(int, digits))", "sum(int(d) for d in digits)");
   let attempts = 0;
   t.mock.method(globalThis, "fetch", async () => modelResponse({ ...question, status: "solved", selectedOptions: [],
-    summary: "判断能否使数位和被 9 整除。", approach: "计算数位和的余数。", complexity: "O(n)", message: "", code: ++attempts === 3 ? alternative : deep }));
+    summary: "判断能否使数位和被 9 整除。", approach: "计算数位和的余数。", complexity: "O(n)", message: "", code: ++attempts === 3 ? alternative : compact }));
   const response = await solve(new Request(site + "/api/solve-recognized", {
     method: "POST", headers: { "content-type": "application/json", "x-openai-key": key }, body: JSON.stringify(question),
   }));
