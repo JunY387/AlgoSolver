@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useLayoutEffect, useMemo, useRef } from "react";
+import { Fragment, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Copy } from "lucide-react";
 import { GuidedLineContent } from "../guided-code";
 import { highlightPythonLines } from "../python-highlighting";
@@ -20,37 +20,46 @@ export default function AnswerPanel({ code, notice, onCopy, copyMessage, activeL
   const frameRef = useRef<HTMLPreElement>(null);
   const lines = useMemo(() => highlightPythonLines(code), [code]);
   const advisory = useMemo(() => notice ?? pythonIndentNotice(code), [code, notice]);
-  const split = Math.ceil(lines.length / 2);
+  const [capacity, setCapacity] = useState(Infinity);
+  const split = Math.min(capacity, lines.length);
+  const interactive = !!onReadLine;
 
   useLayoutEffect(() => {
     const frame = frameRef.current;
     if (!frame) return;
-    const pages = Array.from(frame.querySelectorAll<HTMLElement>(".answer-page"));
+    const spread = frame.querySelector<HTMLElement>("code")!;
+    const inks = Array.from(spread.querySelectorAll<HTMLElement>(".answer-page-ink"));
     let pending = 0;
     let disposed = false;
 
     function fit() {
       if (!frame || disposed || !frame.clientWidth || !frame.clientHeight) return;
       frame.style.setProperty("--answer-ink-scale", "1");
-      const availableScale = (fontSize: number) => {
+      const { width, height } = spread.getBoundingClientRect();
+      if (!width || !height) return;
+      const gap = parseFloat(getComputedStyle(spread).columnGap);
+      const columnWidth = (width - gap) / 2;
+      const minimumRows = Math.ceil(lines.length / 2);
+      const measure = (fontSize: number) => {
         frame.style.fontSize = fontSize + "px";
-        let scale = 1;
-        for (const page of pages) {
-          const bounds = page.getBoundingClientRect();
-          const ink = page.firstElementChild!.getBoundingClientRect();
-          if (ink.width) scale = Math.min(scale, bounds.width / ink.width);
-          if (ink.height) scale = Math.min(scale, bounds.height / ink.height);
-        }
-        return scale;
+        const longest = Math.max(1, ...inks.map(ink => ink.getBoundingClientRect().width));
+        const rowHeight = spread.querySelector(".answer-code-row")!.getBoundingClientRect().height;
+        return { longest, rowHeight };
       };
-      const maxSize = 20;
-      const ratio = availableScale(maxSize);
-      if (ratio < 1) {
-        // Remeasure at the target size: integer font metrics and minimum font
-        // sizes can otherwise leave a long source line sticking into page two.
-        const correction = availableScale(Math.max(.1, maxSize * ratio));
-        frame.style.setProperty("--answer-ink-scale", String(correction));
-      }
+      const base = measure(20);
+      if (!base.rowHeight) return;
+      const single = Math.min(1, width / base.longest, height / (lines.length * base.rowHeight));
+      const double = Math.min(1, columnWidth / base.longest, height / (minimumRows * base.rowHeight));
+      // Use a second column only when it makes the code more readable.
+      const needsRight = double > single;
+      const ratio = needsRight ? double : single;
+      const measured = ratio < 1 ? measure(Math.max(.1, 20 * ratio)) : base;
+      const rowsToFit = needsRight ? minimumRows : lines.length;
+      const scale = Math.min(1, (needsRight ? columnWidth : width) / measured.longest,
+        height / (rowsToFit * measured.rowHeight));
+      frame.style.setProperty("--answer-ink-scale", String(scale));
+      const rowsThatFit = Math.floor(height / (measured.rowHeight * scale));
+      setCapacity(needsRight ? Math.max(minimumRows, rowsThatFit) : lines.length);
     }
 
     function schedule() {
@@ -67,7 +76,7 @@ export default function AnswerPanel({ code, notice, onCopy, copyMessage, activeL
       observer.disconnect();
       cancelAnimationFrame(pending);
     };
-  }, [code]);
+  }, [lines, interactive]);
 
   return (
     <section className="display-answer-area" data-code-theme="dark" aria-label="答案">
@@ -76,7 +85,8 @@ export default function AnswerPanel({ code, notice, onCopy, copyMessage, activeL
         {onCopy && <button type="button" onClick={onCopy}><Copy size={15} aria-hidden="true" />{copyMessage || "复制代码"}</button>}
       </div>
       {advisory && <p className="answer-panel-notice" role="status">{advisory}</p>}
-      <pre ref={frameRef} className="answer-spread"><code className="guided-code python-code">
+      <pre ref={frameRef} className="answer-spread"><code className="guided-code python-code"
+        data-single-page={split === lines.length || undefined}>
         {[lines.slice(0, split), lines.slice(split)].map((page, side) => (
           <span className="answer-page" key={side}><span className="answer-page-ink">{page.map((line, index) => {
             const number = (side ? split : 0) + index + 1;

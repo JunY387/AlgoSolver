@@ -1,0 +1,169 @@
+{
+  "version": "6",
+  "dialect": "sqlite",
+  "id": "56408387-e566-436d-bc98-b9da825f850b",
+  "prevId": "91010093-c6a6-414d-b6ee-bb921df6555e",
+  "tables": {
+    "display_history": {
+      "name": "display_history",
+      "columns": {
+        "writer_hash": {
+          "name": "writer_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "question_id": {
+          "name": "question_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "revision": {
+          "name": "revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "snapshot": {
+          "name": "snapshot",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "display_history_room_revision": {
+          "name": "display_history_room_revision",
+          "columns": [
+            "writer_hash",
+            "revision"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "display_history_writer_hash_display_sessions_writer_hash_fk": {
+          "name": "display_history_writer_hash_display_sessions_writer_hash_fk",
+          "tableFrom": "display_history",
+          "tableTo": "display_sessions",
+          "columnsFrom": [
+            "writer_hash"
+          ],
+          "columnsTo": [
+            "writer_hash"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "display_history_writer_hash_question_id_pk": {
+          "columns": [
+            "writer_hash",
+            "question_id"
+          ],
+          "name": "display_history_writer_hash_question_id_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "display_sessions": {
+      "name": "display_sessions",
+      "columns": {
+        "writer_hash": {
+          "name": "writer_hash",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "pair_code": {
+          "name": "pair_code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "code_expires_at": {
+          "name": "code_expires_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "viewer_hash": {
+          "name": "viewer_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "revision": {
+          "name": "revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "snapshot": {
+          "name": "snapshot",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "display_sessions_pair_code_unique": {
+          "name": "display_sessions_pair_code_unique",
+          "columns": [
+            "pair_code"
+          ],
+          "isUnique": true
+        },
+        "display_sessions_viewer_hash_unique": {
+          "name": "display_sessions_viewer_hash_unique",
+          "columns": [
+            "viewer_hash"
+          ],
+          "isUnique": true
+        },
+        "display_sessions_expiry": {
+          "name": "display_sessions_expiry",
+          "columns": [
+            "expires_at"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    }
+  },
+  "views": {},
+  "enums": {},
+  "_meta": {
+    "schemas": {},
+    "tables": {},
+    "columns": {}
+  },
+  "internal": {
+    "indexes": {}
+  }
+}

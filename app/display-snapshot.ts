@@ -8,6 +8,10 @@ const label = z.string().regex(/^[A-Z]$/);
 const option = z.object({ label, text: z.string().max(8_000) });
 
 export const displaySnapshotSchema = z.object({
+  historyId: z.string().uuid().optional(),
+  historyVersion: z.number().int().positive().safe().optional(),
+  savedAt: z.number().int().positive().max(8_640_000_000_000_000).optional(),
+  number: z.string().max(400).optional(),
   title: z.string().max(400),
   kind: z.enum(["algorithm", "single_choice", "multiple_choice"]),
   phase: z.enum(["collecting", "solving", "solved", "failed"]),

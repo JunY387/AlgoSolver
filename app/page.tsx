@@ -7,21 +7,23 @@ import {
   KeyRound, LoaderCircle, Monitor, ScanLine, Terminal, Volume2, X,
 } from "lucide-react";
 import { normalizePhoto } from "./camera";
+import { sourcePhotoPreview } from "./source-photo";
 import Scanner, { enterScannerFullscreen, leaveScannerFullscreen } from "./scanner";
 import CodeLineReader from "./code-line-reader";
 import CapturePanes from "./capture-panes";
 import AnswerPanel from "./display/answer-panel";
+import HistoryDialog, { HistoryButton } from "./history-dialog";
+import { historyFromEntry, savePhotoHistory, saveScanHistory, type HistoryRecord } from "./scan-history";
+import { downloadBlob } from "./download-blob";
 import { editorLabels } from "./editor-template";
 import { ShareDisplayDialog, useDisplayShare } from "./display-share";
-import { isAnswer, isChoiceKind, solvePhoto, useScanSession } from "./scan-session";
+import { isChoiceKind, solvePhoto, useScanSession } from "./scan-session";
 import type { Answer, ScanEntry, ScanVoiceEvent } from "./scan-session";
 import { ScanVoice, supportsScanVoice, synthesizeMandarin } from "./scan-voice";
 import type { SpokenCodeLine } from "./scan-voice";
 
 type View = "home" | "scanner" | "photo" | "answer";
 
-type SavedAnswer = { id: string; savedAt: string; answer: Answer };
-const historyKey = "algorithm-camera-answers-v1";
 const apiKeyStorage = "algorithm-camera-openai-key";
 const apiKeyPattern = /^sk-[\w-]{8,512}$/;
 const questionTypeLabels = { algorithm: "算法题", single_choice: "单选题", multiple_choice: "多选题" };
@@ -35,13 +37,14 @@ export default function Home() {
   const keyDialog = useRef<HTMLDialogElement>(null);
   const voiceDialog = useRef<HTMLDialogElement>(null);
   const displayDialog = useRef<HTMLDialogElement>(null);
+  const archiveDialog = useRef<HTMLDialogElement>(null);
   const keyInput = useRef<HTMLInputElement>(null);
   const afterKey = useRef<(() => void) | null>(null);
   const responseRequest = useRef<AbortController | null>(null);
   const sessionKey = useRef("");
   const answerHeading = useRef<HTMLHeadingElement>(null);
   const rightPane = useRef<HTMLElement>(null);
-  const savedAnswers = useRef<SavedAnswer[]>([]);
+  const photoId = useRef("");
   const voice = useRef<ScanVoice | null>(null);
   const [view, setView] = useState<View>("home");
   const [keySet, setKeySet] = useState(false);
@@ -56,7 +59,6 @@ export default function Home() {
   const [photoError, setPhotoError] = useState("");
   const [solveError, setSolveError] = useState("");
   const [notice, setNotice] = useState("");
-  const [history, setHistory] = useState<SavedAnswer[]>([]);
   const [historySelection, setHistorySelection] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [pdfError, setPdfError] = useState("");
@@ -65,21 +67,25 @@ export default function Home() {
   const [voiceMessage, setVoiceMessage] = useState("");
   const [voiceBusy, setVoiceBusy] = useState(false);
   const [activeCodeLine, setActiveCodeLine] = useState<SpokenCodeLine | null>(null);
-  const scan = useScanSession(rememberAnswer, narrateScan, () => voice.current?.isBusy() ?? false);
+  const scan = useScanSession(narrateScan, () => voice.current?.isBusy() ?? false);
   const session = scan.snapshot;
   const currentEntry = session.entries.find(entry => entry.id === session.currentId);
   const liveScanMessage = session.startedAt ? session.message : "等待开始扫描。";
   const sharing = useDisplayShare(currentEntry ? {
+    historyId: currentEntry.historyId,
+    savedAt: currentEntry.savedAt,
+    historyVersion: currentEntry.historyVersion,
+    number: currentEntry.problem.number,
     title: currentEntry.problem.title,
     kind: currentEntry.problem.kind,
     phase: currentEntry.phase,
-    summary: "",
+    summary: (currentEntry.answer?.summary ?? currentEntry.problem.summary).slice(0, 8000),
     statement: currentEntry.statementTranscript.slice(0, 24_000),
     statementPhoto: currentEntry.statementPhoto,
     editorPhoto: currentEntry.phase === "solved" ? undefined : currentEntry.editorPhoto,
     code: currentEntry.answer?.code ?? "",
-    approach: "",
-    complexity: "",
+    approach: currentEntry.answer?.approach.slice(0, 24_000) ?? "",
+    complexity: currentEntry.answer?.complexity.slice(0, 4000) ?? "",
     options: currentEntry.answer?.options ?? currentEntry.problem.options,
     selectedOptions: currentEntry.answer?.selectedOptions ?? [],
     error: currentEntry.error?.slice(0, 1200),
@@ -130,13 +136,6 @@ export default function Home() {
 
   useEffect(() => {
     setVoiceAvailable(supportsScanVoice());
-    try {
-      const records: unknown = JSON.parse(localStorage.getItem(historyKey) ?? "[]");
-      if (Array.isArray(records)) {
-        savedAnswers.current = records.filter(isSavedAnswer).slice(0, 10);
-        setHistory(savedAnswers.current);
-      }
-    } catch { /* Browser storage may be disabled. */ }
 
     return () => {
       responseRequest.current?.abort();
@@ -205,17 +204,8 @@ export default function Home() {
     scanVoice().readCodeLine(entryId, result.code, line);
   }
 
-  function rememberAnswer(result: Answer) {
-    const record = { id: crypto.randomUUID(), savedAt: new Date().toISOString(), answer: result };
-    const remaining = savedAnswers.current.filter(({ answer }) => {
-      if ((answer.kind ?? "algorithm") !== (result.kind ?? "algorithm") || answer.title !== result.title) return true;
-      if (!isChoiceKind(result.kind)) return false;
-      return answer.statement !== result.statement || JSON.stringify(answer.options) !== JSON.stringify(result.options);
-    });
-    savedAnswers.current = [record, ...remaining].slice(0, 10);
-    setHistory(savedAnswers.current);
-    try { localStorage.setItem(historyKey, JSON.stringify(savedAnswers.current)); }
-    catch { /* The active session and downloads still work without storage. */ }
+  function showArchive() {
+    archiveDialog.current?.showModal();
   }
 
   function clearAnalysis() {
@@ -264,9 +254,10 @@ export default function Home() {
     if (voiceAvailable && voiceEnabled) scanVoice().replay(entry.problem, entry.answer, entry.id);
   }
 
-  function openSavedAnswer({ id, answer: result }: SavedAnswer) {
+  function openSavedAnswer(record: HistoryRecord) {
     if (scan.isBusy()) return;
-    const entryId = `saved:${id}`;
+    const result: Answer = { ...record, status: "solved", message: "", options: record.options?.slice(), selectedOptions: record.selectedOptions?.slice() };
+    const entryId = `saved:${record.id}`;
     openAnswer(result, entryId);
     if (voiceEnabled && voiceAvailable) {
       const number = result.title.match(/^\s*#?(\d+)\s*(?:[.、:：-]|$)/u)?.[1] ?? "";
@@ -293,6 +284,7 @@ export default function Home() {
     setImageBusy(true);
     try {
       setPhoto(await normalizePhoto(file));
+      photoId.current = crypto.randomUUID();
       clearAnalysis();
       setView("photo");
     } catch (error) {
@@ -355,13 +347,20 @@ export default function Home() {
     responseRequest.current = controller;
     setBusy(true);
     clearAnalysis();
+    const savedAt = Date.now();
+    const id = photoId.current;
+    const preview = sourcePhotoPreview(frame);
+    const collected: HistoryRecord = { id, savedAt, phase: "collecting", title: "照片题目", number: "",
+      statement: "", summary: "", approach: "", complexity: "", code: "" };
+    void preview.then(statementPhoto => saveScanHistory({ ...collected, statementPhoto }, savedAt));
     try {
       const body = await solvePhoto(frame, sessionKey.current, controller.signal);
       if (responseRequest.current !== controller || controller.signal.aborted) return;
       setAnswer(body);
-      if (body.status === "solved") rememberAnswer(body);
+      void preview.then(image => savePhotoHistory(body, id, image, savedAt + 1));
     } catch (error) {
       if (responseRequest.current !== controller) return;
+      void preview.then(statementPhoto => saveScanHistory({ ...collected, phase: "failed", statementPhoto }, savedAt + 1));
       if (controller.signal.aborted) setNotice("已取消分析。");
       else setSolveError(error instanceof Error ? error.message : "分析失败，请重试。");
     } finally {
@@ -390,15 +389,12 @@ export default function Home() {
   }
 
   async function downloadSession() {
-    if (!ended || !session.startedAt || !solvedEntries.length || session.pending || exporting) return;
+    if (!ended || !session.entries.length || exporting) return;
     setExporting(true);
     setPdfError("");
     try {
-      const { buildSessionPdf } = await import("./session-pdf");
-      const records = solvedEntries.flatMap(entry => entry.answer ? [{ ...entry.answer, number: entry.problem.number }] : []);
-      const pdf = await buildSessionPdf(records, session.startedAt);
-      const date = new Intl.DateTimeFormat("sv-SE", { year: "numeric", month: "2-digit", day: "2-digit" }).format(session.startedAt);
-      downloadBlob(pdf, `算法题解答-${date}.pdf`);
+      const { downloadHistoryPdf } = await import("./session-pdf");
+      await downloadHistoryPdf(session.entries.map(historyFromEntry));
     } catch {
       setPdfError("无法生成 PDF，请重试。");
     } finally {
@@ -424,6 +420,7 @@ export default function Home() {
               voiceAvailable={voiceAvailable} voiceEnabled={voiceEnabled} voiceMessage={voiceMessage}
               onConfigureVoice={() => voiceDialog.current?.showModal()} onTestVoice={testVoice}
               onConnectDisplay={() => displayDialog.current?.showModal()} displayConnected={sharing.paired}
+              onOpenHistory={showArchive}
               message={sharing.paired ? liveScanMessage : session.message}
               onCollectionTick={scan.tickCollection} onTimedScanFinished={scan.finishTimedScan}
               manualCapture={session.manualCapture} onManualScanFinished={scan.finishManualScan}
@@ -435,6 +432,7 @@ export default function Home() {
             <section className="scan-full-answer" aria-label="本场算法题解答">
               <header className="scan-answer-toolbar">
                 <h1 title={focusedEntry.problem.title}>{focusedEntry.problem.title}</h1>
+                <HistoryButton onClick={showArchive} />
                 {sessionHistory.length > 0 && (
                   <select aria-label="本场历史题目" value={historySelection ?? ""} disabled={actionsLocked}
                     onChange={event => {
@@ -442,7 +440,7 @@ export default function Home() {
                       if (entry) openScanHistory(entry);
                       else setHistorySelection(null);
                     }}>
-                    <option value="">{historySelection ? "返回当前题目" : "历史记录"}</option>
+                    <option value="">{historySelection ? "返回当前题目" : "本场回看"}</option>
                     {sessionHistory.map(entry => <option key={entry.id} value={entry.id}>{entry.problem.title}</option>)}
                   </select>
                 )}
@@ -458,7 +456,7 @@ export default function Home() {
                     if (window.matchMedia("(orientation: landscape)").matches) startScannerSession();
                     else setNotice("请横屏后开始扫描。");
                   }}>开始扫描</button>
-                  <button type="button" className="button secondary compact" disabled={!solvedEntries.length || !!session.pending || exporting}
+                  <button type="button" className="button secondary compact" disabled={!session.entries.length || exporting}
                     onClick={downloadSession}>{exporting ? "正在生成 PDF" : "下载本场 PDF"}</button>
                 </>}
                 <button type="button" className="icon-button" aria-label="连接展示屏" title="连接展示屏"
@@ -490,7 +488,7 @@ export default function Home() {
                   onClick={() => { if (!scan.isWorkflowBusy()) setHistorySelection(null); }}>返回当前题目</button>}
               </div>
               <details className="history scan-history">
-                <summary><History size={18} />历史记录 <span>{sessionHistory.length}</span></summary>
+                <summary><History size={18} />本场回看 <span>{sessionHistory.length}</span></summary>
                 {sessionHistory.length ? (
                   <ul>{sessionHistory.map(entry => (
                     <li key={entry.id}>
@@ -507,7 +505,7 @@ export default function Home() {
                 <div className="scan-export">
                   <div><strong>扫描已结束</strong><p>{session.pending ? `还有 ${session.pending} 道已识别题目正在解答。` : `本场已解答 ${solvedEntries.length} 道题。`}</p></div>
                   <button type="button" className="button primary compact" onClick={downloadSession}
-                    disabled={!solvedEntries.length || !!session.pending || exporting}>
+                    disabled={!session.entries.length || exporting}>
                     {exporting ? <LoaderCircle className="spinner" size={17} /> : <Download size={17} />}
                     {exporting ? "正在生成 PDF" : "下载本场 PDF"}
                   </button>
@@ -556,13 +554,16 @@ export default function Home() {
               <button type="button" className="brand" onClick={goHome} disabled={workflowBusy} aria-label="算法题助手首页">
                 <span className="brand-icon"><ScanLine size={21} /></span><span>算法题助手</span>
               </button>
-              {view === "answer" ? (
-                <button type="button" className="button primary" onClick={openScanner} disabled={workflowBusy}><Camera size={17} />返回相机扫描</button>
-              ) : (
-                <button type="button" className="button quiet key-button" onClick={() => showKeyDialog()} disabled={busy}>
-                  {keySet ? <Check size={17} /> : <KeyRound size={17} />}<span>{!keySet ? "OpenAI 密钥" : temporaryKey ? "临时密钥" : "密钥已保存"}</span>
-                </button>
-              )}
+              <div className="home-toolbar-actions">
+                <HistoryButton onClick={showArchive} />
+                {view === "answer" ? (
+                  <button type="button" className="button primary" onClick={openScanner} disabled={workflowBusy}><Camera size={17} />返回相机扫描</button>
+                ) : (
+                  <button type="button" className="button quiet key-button" onClick={() => showKeyDialog()} disabled={busy}>
+                    {keySet ? <Check size={17} /> : <KeyRound size={17} />}<span>{!keySet ? "OpenAI 密钥" : temporaryKey ? "临时密钥" : "密钥已保存"}</span>
+                  </button>
+                )}
+              </div>
             </div>
           </header>
 
@@ -590,19 +591,6 @@ export default function Home() {
                     <a className="button secondary" href="/display">接收答案</a>
                   </div>
                 </section>
-                {history.length > 0 && (
-                  <details className="history panel"><summary><History size={19} />本设备解题记录 <span>{history.length}</span></summary><ul>{history.map(record => (
-                    <li key={record.id}>
-                      <button type="button" disabled={actionsLocked} onClick={() => openSavedAnswer(record)}>
-                        <span className="history-title">
-                          <span>{record.answer.title}</span>
-                          <span className="history-kind">{questionTypeLabels[record.answer.kind ?? "algorithm"]}</span>
-                        </span>
-                        <time dateTime={record.savedAt}>{new Date(record.savedAt).toLocaleString("zh-CN", { dateStyle: "short", timeStyle: "short" })}</time>
-                      </button>
-                    </li>
-                  ))}</ul></details>
-                )}
               </>
             )}
 
@@ -648,6 +636,7 @@ export default function Home() {
 
       <input ref={imageInput} type="file" accept="image/*" aria-label="选择题目照片" onChange={selectPhoto} hidden />
       <ShareDisplayDialog dialogRef={displayDialog} share={sharing} />
+      <HistoryDialog dialogRef={archiveDialog} onReviewAnswer={view === "home" && !actionsLocked ? openSavedAnswer : undefined} />
       {voiceAvailable && (
         <dialog ref={voiceDialog} className="key-dialog voice-dialog" aria-labelledby="voice-title">
           <div className="dialog-head">
@@ -722,22 +711,4 @@ function AnswerContent({ answer, onCopy, activeLine, onReadLine }: {
       {answer.statement && <p className="preserve-lines">{answer.statement}</p>}
     </>
   );
-}
-
-function downloadBlob(blob: Blob, name: string) {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = name;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 10_000);
-}
-
-function isSavedAnswer(value: unknown): value is SavedAnswer {
-  if (!value || typeof value !== "object") return false;
-  const saved = value as Record<string, unknown>;
-  return typeof saved.id === "string" && typeof saved.savedAt === "string" &&
-    !Number.isNaN(Date.parse(saved.savedAt)) && isAnswer(saved.answer) && saved.answer.status === "solved";
 }

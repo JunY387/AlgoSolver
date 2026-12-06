@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Monitor, ScanLine } from "lucide-react";
 import CapturePanes from "../capture-panes";
+import HistoryDialog, { HistoryButton } from "../history-dialog";
 import { finalizeStatementTranscript, withoutEditorTemplate } from "../question-collection";
 import ScanProgress from "./scan-progress";
-import { DisplayConnectionError, observeDisplay, requestDisplay } from "../display-connection";
+import { DisplayConnectionError, observeViewerDisplay, requestDisplay } from "../display-connection";
 import type { CaptureRequest, DisplayScanStatus, DisplaySnapshot } from "../display-snapshot";
 
 const storageKey = "algorithm-display-pairing";
@@ -22,6 +23,7 @@ const phaseLabel = { collecting: "正在收集题面", solving: "正在解题", 
 
 
 export default function DisplayPage() {
+  const archiveDialog = useRef<HTMLDialogElement>(null);
   const [token, setToken] = useState("");
   const [code, setCode] = useState("");
   const [snapshot, setSnapshot] = useState<DisplaySnapshot | null>(null);
@@ -41,7 +43,7 @@ export default function DisplayPage() {
 
   useEffect(() => {
     if (!token) return;
-    return observeDisplay(token, state => {
+    return observeViewerDisplay(token, state => {
       setConnected(true);
       setError("");
       setSnapshot(state.snapshot);
@@ -172,8 +174,9 @@ export default function DisplayPage() {
           <a className="brand" href="/" aria-label="算法题助手首页">
             <span className="brand-icon"><ScanLine size={21} /></span><span>算法题助手</span>
           </a>
-          {token && (
-            <div className="display-toolbar-actions">
+          <div className="display-toolbar-actions">
+            <HistoryButton onClick={() => archiveDialog.current?.showModal()} />
+            {token && <>
               {manualLabel && (
                 <button type="button" className="button secondary compact" onClick={() => void submitAction(true)}
                   disabled={!connected || !manualId || actionPending} aria-busy={actionPending}>
@@ -187,8 +190,8 @@ export default function DisplayPage() {
                 </button>
               )}
               <button type="button" className="button secondary compact" onClick={() => void leave()}>退出展示</button>
-            </div>
-          )}
+            </>}
+          </div>
         </div>
       </header>
       <main className="display-view">
@@ -228,6 +231,7 @@ export default function DisplayPage() {
           </section>
         )}
       </main>
+      <HistoryDialog dialogRef={archiveDialog} />
     </div>
   );
 }

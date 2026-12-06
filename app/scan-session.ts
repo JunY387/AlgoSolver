@@ -14,6 +14,7 @@ import { continuesQuestion, finalizeStatementTranscript, hasFragment, mergeState
 import type { QuestionSections } from "./question-collection";
 import { answerHoldMs, collectionMessage, dueCollectionRetry, recordCollectionFrame, restoreCollectionWindow, startCollectionWindow } from "./long-scan";
 import type { AnswerHold, CollectionProgress } from "./long-scan";
+import { historyFromEntry, saveScanHistory } from "./scan-history";
 
 export type { QuestionSections } from "./question-collection";
 
@@ -69,6 +70,9 @@ export type ScanVoiceEvent = {
 
 export type ScanEntry = {
   id: string;
+  historyId: string;
+  savedAt: number;
+  historyVersion: number;
   problem: Recognition;
   phase: "collecting" | "solving" | "solved" | "failed";
   statementTranscript: string;
@@ -90,6 +94,7 @@ type Run = {
   blockedKey: boolean;
   currentId: string | null;
   entries: Map<string, ScanEntry>;
+  archived: Map<string, ScanEntry>;
   fragments: Map<string, Recognition[]>;
   announced: Set<string>;
   reviews: Map<string, string>;
@@ -162,12 +167,12 @@ export async function solvePhoto(photo: Blob, key: string, signal: AbortSignal):
   return value;
 }
 
-export function useScanSession(onSolved: (answer: Answer) => void, onVoiceEvent: (event: ScanVoiceEvent) => void, isVoiceBusy: () => boolean) {
+export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, isVoiceBusy: () => boolean) {
   const activeRun = useRef<Run | null>(null);
-  const callbacks = useRef({ onSolved, onVoiceEvent, isVoiceBusy });
+  const callbacks = useRef({ onVoiceEvent, isVoiceBusy });
   const [snapshot, setSnapshot] = useState(emptySnapshot);
 
-  useEffect(() => { callbacks.current = { onSolved, onVoiceEvent, isVoiceBusy }; }, [onSolved, onVoiceEvent, isVoiceBusy]);
+  useEffect(() => { callbacks.current = { onVoiceEvent, isVoiceBusy }; }, [onVoiceEvent, isVoiceBusy]);
   useEffect(() => () => {
     const run = activeRun.current;
     activeRun.current = null;
@@ -176,6 +181,16 @@ export function useScanSession(onSolved: (answer: Answer) => void, onVoiceEvent:
 
   function publish(run: Run) {
     if (activeRun.current !== run) return;
+    // Entries are replaced when recognition or the answer changes. UI-only
+    // updates (timer, camera status, etc.) need no archive write.
+    for (const [id, entry] of run.entries) {
+      const previous = run.archived.get(id);
+      if (previous === entry) continue;
+      const revised = { ...entry, historyVersion: (previous?.historyVersion ?? 0) + 1 };
+      run.entries.set(id, revised);
+      run.archived.set(id, revised);
+      void saveScanHistory(historyFromEntry(revised), revised.historyVersion);
+    }
     const current = run.currentId ? run.entries.get(run.currentId) : undefined;
     const collecting = current?.phase === "collecting" ? current : undefined;
     const failed = current?.phase === "failed" ? current : undefined;
@@ -241,7 +256,7 @@ export function useScanSession(onSolved: (answer: Answer) => void, onVoiceEvent:
     const prior = activeRun.current;
     const run: Run = {
       startedAt: new Date(), running: true, key, keyRevision: 0, blockedKey: false,
-      currentId: null, entries: new Map(), fragments: new Map(), announced: new Set(), reviews: new Map(), checking: null, solving: null,
+      currentId: null, entries: new Map(), archived: new Map(), fragments: new Map(), announced: new Set(), reviews: new Map(), checking: null, solving: null,
       message: "自动扫描已开启。对准题目开头或完整题面，并保持手机稳定。",
     };
     activeRun.current = run;
@@ -320,7 +335,6 @@ export function useScanSession(onSolved: (answer: Answer) => void, onVoiceEvent:
       if (run.running) run.hold = { id: crypto.randomUUID(), resumeAt: Date.now() + answerHoldMs };
       run.message = !run.running ? "扫描已结束。"
         : entry.partialAnswer ? "解题完成。答案基于已收录内容，20 分钟后自动继续检测。" : "解题完成，20 分钟后自动继续检测。";
-      callbacks.current.onSolved(answer);
       callbacks.current.onVoiceEvent({ type: "solved", entryId: entry.id, question: latest.problem, answer });
     } catch (error) {
       if (activeRun.current === run && !controller.signal.aborted) {
@@ -627,7 +641,8 @@ export function useScanSession(onSolved: (answer: Answer) => void, onVoiceEvent:
       return "ignored";
     }
 
-    const entry: ScanEntry = found ?? { id: scanEntryId(recognition), problem: recognition, phase: "collecting",
+    const entry: ScanEntry = found ?? { id: scanEntryId(recognition), historyId: crypto.randomUUID(), savedAt: Date.now(), historyVersion: 0,
+      problem: recognition, phase: "collecting",
       statementTranscript: recognition.kind === "algorithm" ? mergeStatementTranscript("", recognition.statement) : recognition.statement };
     let baseline = entry.statementTranscript;
     if (found && recognition.kind !== "algorithm") {

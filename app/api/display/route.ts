@@ -1,7 +1,7 @@
 import { and, eq, gt, isNull, lt, lte, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "../../../db";
-import { displaySessions } from "../../../db/schema";
+import { displayHistory, displaySessions } from "../../../db/schema";
 import { answerHoldIdSchema, captureRequestSchema, displayScanStatusSchema, displaySnapshotSchema } from "../../display-snapshot";
 
 const codeLifetime = 5 * 60_000;
@@ -127,12 +127,27 @@ export function GET(request: Request) {
   return handle(request, async () => {
     const hash = await hashFromRequest(request);
     if (!hash) return error(expiredMessage, 401);
-    const room = await getDb().select({
+    const activeRoom = and(gt(displaySessions.expiresAt, Date.now()),
+      or(eq(displaySessions.writerHash, hash), eq(displaySessions.viewerHash, hash)));
+    const db = getDb();
+    const after = new URL(request.url).searchParams.get("historyAfter");
+    if (after !== null) {
+      const revision = Number(after);
+      if (!/^\d{1,16}$/.test(after) || !Number.isSafeInteger(revision)) return error("历史记录页码无效。", 400);
+      const room = await db.select({ id: displaySessions.writerHash }).from(displaySessions).where(activeRoom).get();
+      if (!room) return error(expiredMessage, 410);
+      // Stored records can contain camera photos. Bound each response while allowing
+      // viewers to fetch every question, including updates missed between polls.
+      const pageSize = 4;
+      const rows = await db.select({ revision: displayHistory.revision, snapshot: displayHistory.snapshot })
+        .from(displayHistory).where(and(eq(displayHistory.writerHash, room.id), gt(displayHistory.revision, revision)))
+        .orderBy(displayHistory.revision).limit(pageSize + 1);
+      return json({ items: rows.slice(0, pageSize).map(row => ({ revision: row.revision, snapshot: JSON.parse(row.snapshot) })),
+        hasMore: rows.length > pageSize });
+    }
+    const room = await db.select({
       viewerHash: displaySessions.viewerHash, revision: displaySessions.revision, snapshot: displaySessions.snapshot,
-    }).from(displaySessions).where(and(
-      gt(displaySessions.expiresAt, Date.now()),
-      or(eq(displaySessions.writerHash, hash), eq(displaySessions.viewerHash, hash)),
-    )).get();
+    }).from(displaySessions).where(activeRoom).get();
     if (!room) return error(expiredMessage, 410);
     const stored = room.snapshot ? JSON.parse(room.snapshot) : null;
     const content = stored && "snapshot" in stored ? stored : { snapshot: stored };

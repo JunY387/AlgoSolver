@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
-import { Camera, CircleAlert, KeyRound, LoaderCircle, Monitor, RotateCw, ScanLine, Smartphone, Square, Volume2, VolumeX, X } from "lucide-react";
+import { Camera, CircleAlert, History, KeyRound, LoaderCircle, Monitor, RotateCw, ScanLine, Smartphone, Square, Volume2, VolumeX, X } from "lucide-react";
 import { applyNativeZoom, AutoScanGate, canReadFrame, capturePhoto, getNativeZoom, makeFrameReader, startRearCamera, stopCamera } from "./camera";
 import type { FrameFingerprint, FrameOutcome } from "./camera";
 import type { ManualCaptureRequest } from "./display-snapshot";
@@ -30,6 +30,7 @@ type ScannerProps = {
   voiceMessage: string;
   onConfigureVoice: () => void;
   onConnectDisplay: () => void;
+  onOpenHistory: () => void;
   displayConnected: boolean;
   onCollectionTick: (canCapture: boolean, settling: boolean) => number | null;
   onTimedScanFinished: (deadline: number, readable: boolean) => void;
@@ -123,7 +124,7 @@ export function leaveScannerFullscreen() {
 
 export default function Scanner({ enabled, running, split, detectBusy, autoPaused, holding, onResume, collecting, editorCapture, editorHasFrames, onSkipEditor, canSupplement, onRetryAnswer, keyRevision,
   workflowBusy, workflowMessage,
-  voiceAvailable, voiceEnabled, voiceMessage, onConfigureVoice, onTestVoice, onConnectDisplay, displayConnected,
+  voiceAvailable, voiceEnabled, voiceMessage, onConfigureVoice, onTestVoice, onConnectDisplay, onOpenHistory, displayConnected,
   onCollectionTick, onTimedScanFinished, manualCapture, onManualScanFinished, onFinishCollection,
   message, onFrame, onStart, onStop, onExit, onConfigureKey }: ScannerProps) {
   const video = useRef<HTMLVideoElement>(null);
@@ -405,6 +406,8 @@ export default function Scanner({ enabled, running, split, detectBusy, autoPause
           step={zoom.mode === "native" ? Math.max(ZOOM_INCREMENT, zoom.step) : ZOOM_INCREMENT}
           disabled={zoomChanging || workflowBusy} onChange={changeZoom} />}
         <div className="scanner-header-actions">
+          <button type="button" className="scanner-button scanner-neutral scanner-key" aria-label="历史记录"
+            aria-haspopup="dialog" title="历史记录" onClick={onOpenHistory}><History size={19} aria-hidden="true" /></button>
           <button type="button" className="scanner-button scanner-neutral scanner-display"
             aria-label={displayConnected ? "展示屏已连接" : "连接展示屏"} aria-haspopup="dialog"
             title={displayConnected ? "展示屏已连接" : "连接展示屏"} data-connected={displayConnected || undefined} onClick={onConnectDisplay}>

@@ -118,7 +118,9 @@
   overflow-wrap: normal;
   word-break: normal;
 }
-.answer-spread > code::after {
+.answer-spread > code[data-single-page] { grid-template-columns: minmax(0, 1fr); }
+.answer-spread > code[data-single-page] > .answer-page:last-child { display: none; }
+.answer-spread > code:not([data-single-page])::after {
   content: "";
   position: absolute;
   inset-block: 0;
@@ -128,9 +130,11 @@
 }
 .answer-page { display: block; min-width: 0; min-height: 0; overflow: clip; }
 .answer-page-ink {
-  display: block;
+  display: grid;
+  grid-auto-rows: 1lh;
+  justify-items: start;
   width: max-content;
-  white-space: pre;
+  white-space: normal;
   transform: scale(var(--answer-ink-scale, 1));
   transform-origin: top left;
 }

@@ -1,5 +1,6 @@
 import { editorLabels } from "./editor-template";
 import type { AnswerEditor } from "./editor-template";
+import { downloadBlob } from "./download-blob";
 
 export type SessionPdfProblem = {
   number: string;
@@ -13,6 +14,8 @@ export type SessionPdfProblem = {
   kind?: "algorithm" | "single_choice" | "multiple_choice";
   options?: readonly { label: string; text: string }[];
   selectedOptions?: readonly string[];
+  phase?: "collecting" | "solving" | "solved" | "failed";
+  statementPhoto?: string;
 };
 
 const pageWidth = 595.28;
@@ -40,8 +43,15 @@ type SectionLayout = {
   foreground: string;
 };
 
-export async function buildSessionPdf(records: readonly SessionPdfProblem[], startedAt: Date): Promise<Blob> {
-  if (records.length === 0) throw new Error("本次扫描暂无可导出的解答。");
+export async function downloadHistoryPdf(records: readonly SessionPdfProblem[]) {
+  const pdf = await buildSessionPdf(records);
+  const name = records.length === 1 ? records[0].title.replace(/[\\/:*?"<>|]/g, "-").slice(0, 75).trim() : "";
+  const date = new Intl.DateTimeFormat("sv-SE").format(new Date());
+  downloadBlob(pdf, (name || `扫描题目-${date}-共${records.length}题`) + ".pdf");
+}
+
+export async function buildSessionPdf(records: readonly SessionPdfProblem[], startedAt?: Date): Promise<Blob> {
+  if (records.length === 0) throw new Error("暂无可导出的题目。");
 
   const canvas = document.createElement("canvas");
   canvas.width = Math.ceil(pageWidth * pixelScale);
@@ -53,7 +63,7 @@ export async function buildSessionPdf(records: readonly SessionPdfProblem[], sta
   ctx.textBaseline = "alphabetic";
 
   const pages: Blob[] = [];
-  const timestamp = Number.isFinite(startedAt.getTime())
+  const timestamp = startedAt && Number.isFinite(startedAt.getTime())
     ? new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" }).format(startedAt)
     : "";
   const details = timestamp ? `${timestamp} 开始扫描    共 ${records.length} 道` : `共 ${records.length} 道`;
@@ -110,10 +120,28 @@ export async function buildSessionPdf(records: readonly SessionPdfProblem[], sta
     const font = `${emphasized ? "700 " : ""}${fontSize}px ${code ? codeFont : bodyFont}`;
     const background = code ? "#eef4ef" : emphasized ? "#e4f3ea" : "";
     ctx.font = font;
-    const lines = wrapText(ctx, value.trimEnd(), contentWidth - inset * 2, code);
+    const lines = wrapText(ctx, value, contentWidth - inset * 2, code);
     const foreground = emphasized ? "#125140" : ink;
     const baselineOffset = fontSize + (emphasized ? 3.5 : 1.5);
     return { label, lines, font, lineHeight, baselineOffset, inset, background, foreground };
+  }
+
+  async function drawStatementPhoto(source: string) {
+    const image = new Image();
+    image.src = source;
+    try {
+      await image.decode();
+    } catch {
+      await drawSection(prepareSection("题面原图", "原图无法读取。")!);
+      return;
+    }
+    const scale = Math.min(contentWidth / image.naturalWidth, (contentBottom - contentTop - 21) / image.naturalHeight);
+    const width = image.naturalWidth * scale;
+    const height = image.naturalHeight * scale;
+    if (y + 21 + height > contentBottom) await nextPage();
+    sectionHeading("题面原图");
+    ctx.drawImage(image, margin, y, width, height);
+    y += height + 14;
   }
 
   async function drawSection(section: SectionLayout) {
@@ -144,6 +172,7 @@ export async function buildSessionPdf(records: readonly SessionPdfProblem[], sta
       const number = record.number.trim().replace(/^(?:第|[#＃])\s*|\s*题$/g, "");
       const title = titleWithoutNumber(record.title, number);
       const choice = choiceType(record.kind);
+      const hasAnswer = !record.phase || record.phase === "solved";
       const headingFont = `700 18px ${bodyFont}`;
       ctx.font = headingFont;
       const titleLines = wrapText(ctx, title, contentWidth, false);
@@ -158,7 +187,7 @@ export async function buildSessionPdf(records: readonly SessionPdfProblem[], sta
       let keepHeight = 18 + Math.min(titleLines.length, 2) * 25 + 53;
       if (choice) {
         const selection = record.selectedOptions?.map(label => label.trim()).filter(Boolean) ?? [];
-        const correct = prepareSection("正确选项", selection.join("、") || "未识别", "choice-answer");
+        const correct = prepareSection("答案", selection.join("、") || "暂无答案", "choice-answer");
         const core = [...opening, correct];
         const coreHeight = core.reduce((height, section) =>
           height + (section ? 35 + section.lines.length * section.lineHeight : 0), 18 + titleLines.length * 25 + 10);
@@ -169,8 +198,8 @@ export async function buildSessionPdf(records: readonly SessionPdfProblem[], sta
           ...opening,
           prepareSection("解题思路", record.approach),
           prepareSection("复杂度", record.complexity),
-          prepareSection("编辑器修改位置", editorLabels(record.editor, record.code).join("\n")),
-          prepareSection("Python 3 答案", record.code, "code"),
+          record.code && hasAnswer ? prepareSection("编辑器修改位置", editorLabels(record.editor, record.code).join("\n")) : null,
+          record.code ? prepareSection("Python 3 答案", record.code, "code") : prepareSection("答案", "暂无答案"),
         ];
       }
 
@@ -194,6 +223,7 @@ export async function buildSessionPdf(records: readonly SessionPdfProblem[], sta
       y += 10;
 
       for (const section of sections) if (section) await drawSection(section);
+      if (record.statementPhoto?.startsWith("data:image/jpeg;base64,")) await drawStatementPhoto(record.statementPhoto);
     }
     await savePage();
     return packPdf(pages, canvas.width, canvas.height);
@@ -218,21 +248,25 @@ function titleWithoutNumber(title: string, number: string) {
 
 function wrapText(ctx: CanvasRenderingContext2D, text: string, width: number, code: boolean) {
   const output: string[] = [];
-  const paragraphs = text.replace(/\r\n?/g, "\n").replace(/\t/g, "    ").split("\n");
+  const paragraphs = text.split(/\r\n?|\n/);
   for (const paragraph of paragraphs) {
     let line = "";
-    const tokens = code ? [...paragraph] : paragraph.match(/[A-Za-z0-9_.+#-]+|[^\S\n]+|./gu) ?? [];
+    let column = 0;
+    const expanded = paragraph.includes("\t") ? Array.from(paragraph, char => {
+      const columns = char === "\t" ? 4 - column % 4 : 1;
+      column += columns;
+      return char === "\t" ? " ".repeat(columns) : char;
+    }).join("") : paragraph;
+    const tokens = code ? [...expanded] : expanded.match(/[A-Za-z0-9_.+#-]+|[^\S\n]+|./gu) ?? [];
     for (const token of tokens) {
-      if (!code && !line && !token.trim()) continue;
       if (ctx.measureText(line + token).width <= width) {
         line += token;
         continue;
       }
       if (line) {
-        output.push(line.trimEnd());
+        output.push(line);
         line = "";
       }
-      if (!code && !token.trim()) continue;
       if (ctx.measureText(token).width <= width) {
         line = token;
         continue;
@@ -245,7 +279,7 @@ function wrapText(ctx: CanvasRenderingContext2D, text: string, width: number, co
         line += char;
       }
     }
-    output.push(line.trimEnd());
+    output.push(line);
   }
   return output;
 }
