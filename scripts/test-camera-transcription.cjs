@@ -104,6 +104,43 @@ const output = "输出描述：\n每项查询的结果占一行。";
 const sample = "示例1\n输入：\n4\n1 4\n1 4\n3 4\n4\n输出：\nYES\n1";
 const statement = [intro, input, output, sample].join("\n\n");
 
+test("statement capture accepts equivalent printed IDs and preserves the original text", async () => {
+  for (const [title, number, expected] of [
+    ["BISHI1 【模板】序列操作", "1", "BISHI1"],
+    ["ＢＩＳＨＩ－００１ 【模板】序列操作", "题号：bishi_1", "BISHI1"],
+    ["BISHI 01 【模板】序列操作", "第 １ 题", "BISHI1"],
+    ["bishi1【模板】序列操作", "#001", "BISHI1"],
+    ["第 1 题 序列操作", "BISHI1", "1"],
+    ["#001 序列操作", "", "1"],
+    ["BISHI1 序列操作", "看不清", "BISHI1"],
+    ["3.14 的近似值", "7", ""],
+  ]) {
+    const result = await readStatement(statement, { title, number });
+    assert.equal(result.status, "detected", title + " / " + number);
+    assert.equal(result.number, expected);
+    assert.equal(result.title, title);
+    assert.equal(result.statement, statement);
+  }
+});
+
+test("statement capture rejects a different serial or explicit namespace and shows both readings", async () => {
+  for (const number of ["11", "LC1", "BISHI2"]) {
+    const result = await readStatement(statement, { title: "BISHI1 序列操作", number });
+    assert.equal(result.status, "unreadable");
+    assert.equal(result.identity, "");
+    assert.ok(result.message.includes("「BISHI1」") && result.message.includes("「" + number + "」"));
+  }
+});
+
+test("separate photographs match equivalent full IDs but retain the title and namespace checks", () => {
+  const { sameQuestionHeading } = appModule("question-collection.ts");
+  const original = { number: "BISHI-01", title: "BISHI-01 序列操作" };
+  assert.ok(sameQuestionHeading(original, { number: "BISHI1", title: "bishi1 序列操作" }));
+  for (const [number, title] of [["LC1", "LC1 序列操作"], ["1", "1. 序列操作"], ["BISHI1", "BISHI1 集合操作"]]) {
+    assert.equal(sameQuestionHeading(original, { number, title }), false);
+  }
+});
+
 test("indent guides preserve source text and use four-column tab stops", () => {
   const { createElement } = require("react");
   const { renderToStaticMarkup } = require("react-dom/server");

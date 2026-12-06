@@ -7,14 +7,46 @@ export type QuestionSections = Record<(typeof questionSections)[number], string>
 type Heading = { number: string; title: string };
 type Fragment = Heading & { statement: string; sections: QuestionSections };
 
-const headingPrefix = /^(?:第\s*([1-9]\d{0,5})\s*题\s*[.、:)-]?\s*|#?([1-9]\d{0,5})\s*[.、:)-]\s*|([A-Z]{1,12}[-_]?[1-9]\d{0,5})(?:\s+|[.、:)-]\s*|(?=\p{Script=Han}|\[)))(?=\S)/u;
+const headingPrefixes = [
+  /^第\s*(\d{1,8})\s*题\s*[.、:)-]?\s*(?=\S)/u,
+  /^#\s*(\d{1,8})(?=\s|[.、:)-])\s*[.、:)-]?\s*(?=\S)/u,
+  // A bare number needs a list delimiter: "3.14 的近似值" has no printed ID.
+  /^(\d{1,8})\s*(?:\.(?!\d)|[、:)-])\s*(?=\S)/u,
+  /^((?:[A-Za-z]{1,12}(?:[ \t]*[-_][ \t]*)?|[A-Z]{1,12}[ \t]+)\d{1,8})(?:\s*[.、:)-]\s*|\s+|(?=\p{Script=Han}|[【\[]))(?=\S)/u,
+];
+
+function canonicalQuestionNumber(value: string) {
+  const token = value.normalize("NFKC").trim().replace(/^题号\s*:\s*/u, "").replace(/[.、:)]$/u, "").trim()
+    .replace(/^第\s*(.+?)\s*题$/u, "$1").replace(/^#\s*/u, "");
+  const parts = /^(?:([a-z]{1,12})[ \t]*[-_]?[ \t]*)?(\d{1,8})$/iu.exec(token);
+  return parts ? (parts[1] ?? "").toUpperCase() + parts[2].replace(/^0+(?=\d)/u, "") : "";
+}
+
+// These two readings describe the same heading within a single photo.
+export function conflictingReportedNumber(printedNumber: string, report: string) {
+  const reported = canonicalQuestionNumber(report);
+  if (!printedNumber || !reported || printedNumber === reported) return false;
+  if (/^\d/u.test(reported)) return reported !== printedNumber.replace(/^[A-Z]+/u, "");
+  if (/^\d/u.test(printedNumber)) return printedNumber !== reported.replace(/^[A-Z]+/u, "");
+  return true;
+}
+
+// Across separate photos, retain the full namespace to keep distinct exercises apart.
+export function sameQuestionNumber(first: string, second: string) {
+  return (canonicalQuestionNumber(first) || first) === (canonicalQuestionNumber(second) || second);
+}
 
 export function observedQuestionHeading(title: string) {
   const normalized = title.normalize("NFKC").trim();
-  const prefix = headingPrefix.exec(normalized);
-  const number = prefix?.[1] ?? prefix?.[2] ?? prefix?.[3] ?? "";
-  const titleKey = normalized.replace(headingPrefix, "").toLowerCase().replace(/[^\p{L}\p{N}+#*/-]/gu, "");
-  return { number, titleKey };
+  let number = "", name = normalized;
+  for (const pattern of headingPrefixes) {
+    const prefix = pattern.exec(normalized);
+    if (!prefix) continue;
+    number = canonicalQuestionNumber(prefix[1]);
+    name = normalized.slice(prefix[0].length);
+    break;
+  }
+  return { number, titleKey: name.toLowerCase().replace(/[^\p{L}\p{N}+#*/-]/gu, "") };
 }
 
 export function plainTitle(value: string) {
@@ -22,7 +54,7 @@ export function plainTitle(value: string) {
 }
 
 export function sameQuestionHeading(first: Heading, second: Heading) {
-  if (first.number && second.number && first.number !== second.number) return false;
+  if (first.number && second.number && !sameQuestionNumber(first.number, second.number)) return false;
   const title = plainTitle(first.title);
   const otherTitle = plainTitle(second.title);
   return !!title && title === otherTitle;

@@ -4,7 +4,7 @@ import { maxIndentLevels, tabColumns } from "../code-indent";
 import { readLocatedRows } from "../editor-image-rows";
 import type { LocatedRow } from "../editor-image-rows";
 import type { EditorInfo, EditorMode } from "../editor-template";
-import { mergeStatementTranscript, finalizeStatementTranscript, observedQuestionHeading, sameQuestionHeading } from "../question-collection";
+import { conflictingReportedNumber, mergeStatementTranscript, finalizeStatementTranscript, observedQuestionHeading, sameQuestionHeading } from "../question-collection";
 
 const maxPhotoBytes = 2 * 1024 * 1024;
 const maxUploadBytes = maxPhotoBytes + 16 * 1024;
@@ -463,8 +463,7 @@ async function detectionResult(report: ModelReport) {
   const { kind, title, summary } = report;
   const { number, titleKey } = observedQuestionHeading(title);
   const editor = kind === "algorithm" ? report.editor : undefined;
-  const reportedNumber = report.number.trim().normalize("NFKC").toUpperCase();
-  const conflictingHeading = !!reportedNumber && !!number && reportedNumber !== number;
+  const conflictingHeading = conflictingReportedNumber(number, report.number);
   const sections = kind === "algorithm" ? report.sections : emptySections;
   let status = report.status;
   if (status === "detected" && kind === "algorithm" &&
@@ -492,7 +491,7 @@ async function detectionResult(report: ModelReport) {
     continuation: status === "partial" ? (report.continuation === "none" ? "unknown" : report.continuation) : "none",
     missing: status !== "partial" ? [] : editor?.coverage === "partial"
       ? [...new Set([...report.missing, "右侧编辑器完整代码"])] : report.missing.length ? report.missing : ["相邻题面"],
-    message: conflictingHeading ? "题号和标题对不上，请拍清左侧题目标题。" : report.message || (status === "detected" ? "" : status === "partial" ? "已识别题目片段，请继续拍摄需要的部分。" : notSolvedMessage(status)),
+    message: conflictingHeading ? `标题中读到「${number}」，单独识别的题号是「${report.number.trim()}」。请对准当前题目的标题行再扫一次。` : report.message || (status === "detected" ? "" : status === "partial" ? "已识别题目片段，请继续拍摄需要的部分。" : notSolvedMessage(status)),
   };
 }
 

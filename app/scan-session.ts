@@ -10,7 +10,7 @@ import { collectEditorPage, editorCoverage, editorTemplate, readEditorRows, star
 import type { CaptureControl, CaptureRequest, ManualCaptureRequest } from "./display-snapshot";
 import type { EditorCollection } from "./editor-collection";
 import type { AnswerEditor, EditorCoverage, EditorInfo } from "./editor-template";
-import { continuesQuestion, finalizeStatementTranscript, hasFragment, mergeStatementTranscript, plainTitle, questionSections, sameQuestionHeading } from "./question-collection";
+import { continuesQuestion, finalizeStatementTranscript, hasFragment, mergeStatementTranscript, plainTitle, questionSections, sameQuestionHeading, sameQuestionNumber } from "./question-collection";
 import type { QuestionSections } from "./question-collection";
 import { answerHoldMs, collectionMessage, dueCollectionRetry, recordCollectionFrame, restoreCollectionWindow, startCollectionWindow } from "./long-scan";
 import type { AnswerHold, CollectionProgress } from "./long-scan";
@@ -778,10 +778,11 @@ function knownEntry(run: Run, problem: Recognition) {
       const existing = entry.problem;
       const sameOptions = existing.options.length === problem.options.length && existing.options.every((o,i) =>
         o.label === problem.options[i].label && questionText(o.text) === questionText(problem.options[i].text));
-      if (existing.kind !== problem.kind || (existing.number && problem.number && existing.number !== problem.number)) return false;
+      const bothNumbered = !!existing.number && !!problem.number;
+      if (existing.kind !== problem.kind || (bothNumbered && !sameQuestionNumber(existing.number, problem.number))) return false;
       if (sameOptions && questionText(existing.statement) === questionText(problem.statement)) return true;
       const stem = (s: string) => questionText(s.split(/(?:^|\n)\s*A[.、:：)）]\s*/u)[0]);
-      return !!existing.number && existing.number === problem.number && sameQuestionHeading(existing, problem) &&
+      return bothNumbered && sameQuestionHeading(existing, problem) &&
         (sameOptions || (!!stem(existing.statement) && stem(existing.statement) === stem(problem.statement)));
     });
   }
