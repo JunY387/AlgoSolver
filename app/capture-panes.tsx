@@ -1,10 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import type { EditorRow } from "./editor-collection";
 import EditorLines from "./editor-lines";
 import GuidedCode from "./guided-code";
+import { pythonIndentNotice } from "./python-template-guard";
 import FitColumns from "./display/fit-columns";
 import "./display/single-screen.css";
 
@@ -51,11 +52,13 @@ type CapturePanesProps = {
 export default function CapturePanes({ title, statement, statementPhoto, editorPhoto, rows = [], legacyCode,
   collectingEditor, answer, choice, onCopy, copyMessage }: CapturePanesProps) {
   const showAnswer = answer !== undefined || choice;
+  const indentNotice = useMemo(() => answer && !choice ? pythonIndentNotice(answer) : "", [answer, choice]);
   return (
     <div className="display-columns">
       {showAnswer ? (
         <Pane label="答案" contentKey={answer ?? ""} action={answer && !choice && onCopy &&
           <button type="button" className="button secondary compact" onClick={onCopy}>{copyMessage || "复制代码"}</button>}>
+          {indentNotice && <p className="message notice" role="status">{indentNotice}</p>}
           {choice ? <p>{answer || "正在等待答案。"}</p> : <pre className="display-solution"><GuidedCode text={answer ?? ""} /></pre>}
         </Pane>
       ) : (

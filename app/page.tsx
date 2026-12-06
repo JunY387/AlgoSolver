@@ -660,6 +660,7 @@ function AnswerContent({ answer, onCopy, activeLine, onReadLine }: {
   const choice = isChoiceKind(answer.kind) ? answer.kind : null;
   return (
     <>
+      {answer.message && <p className="message notice" role="status">{answer.message}</p>}
       {choice ? <p>答案 {(answer.selectedOptions ?? []).join("、")}</p> : <>
         <div className="code-block">
           <div className="code-head"><span>完整 Python 3 代码</span><button type="button" onClick={() => onCopy(answer.code)}><Clipboard size={16} />复制代码</button></div>
@@ -667,7 +668,6 @@ function AnswerContent({ answer, onCopy, activeLine, onReadLine }: {
         </div>
       </>}
       {answer.statement && <p className="preserve-lines">{answer.statement}</p>}
-      {answer.message && <p className="message notice">{answer.message}</p>}
     </>
   );
 }

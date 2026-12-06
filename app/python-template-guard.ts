@@ -1,3 +1,5 @@
+import { leadingIndent, maxIndentLevels, tabColumns } from "./code-indent";
+
 type PythonStatement = {
   raw: string;
   code: string;
@@ -88,6 +90,38 @@ function pythonStatements(source: string) {
 
 function isTodo(statement: PythonStatement) {
   return !statement.code && statement.markedTodo;
+}
+
+/** Describe the returned code without changing it. Physical alignment and nested suites both count. */
+export function pythonIndentNotice(source: string) {
+  const text = source.replace(/\r\n?/g, "\n");
+  let deepest = maxIndentLevels;
+  let deepestLine = 0;
+  function observe(level: number, line: number) {
+    if (level > deepest || (deepestLine && level === deepest && line < deepestLine)) {
+      deepest = level;
+      deepestLine = line;
+    }
+  }
+  function visit(statements: PythonStatement[], depth: number) {
+    for (const statement of statements) {
+      if (!statement.code) continue;
+      // An inline stub has a synthetic tree node on its parent's physical line.
+      if (!statement.start || text[statement.start - 1] === "\n") observe(depth, statement.line);
+      visit(statement.body, depth + 1);
+    }
+  }
+  visit(pythonStatements(text), 0);
+  // Interior whitespace in a multiline literal is data. Retain newlines for accurate line numbers.
+  const visible = text.replace(tokenPattern, token => {
+    if (token.startsWith("#")) return "";
+    return token.includes("\n") && /^["']/u.test(token) ? token.replace(/[^\n]+/g, "x") : token;
+  });
+  const lines = visible.split("\n");
+  for (const [index, line] of lines.entries()) {
+    if (line.trim()) observe(Math.ceil(leadingIndent(line).columns / tabColumns), index + 1);
+  }
+  return deepestLine ? `缩进提示：第 ${deepestLine} 行达到 ${deepest} 层，超过常规的 ${maxIndentLevels} 层。` : "";
 }
 
 function isDocstring(statement: PythonStatement) {

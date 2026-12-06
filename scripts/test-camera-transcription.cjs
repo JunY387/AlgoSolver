@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-require-imports -- The offline runner is a CommonJS entry point. */
 const assert = require("node:assert/strict");
-const { readFileSync } = require("node:fs");
+const { existsSync, readFileSync } = require("node:fs");
 const { createRequire } = require("node:module");
 const { dirname, resolve } = require("node:path");
 const test = require("node:test");
@@ -19,9 +19,12 @@ function loadAppModule(path) {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
     fileName: path,
   });
-  const load = (dependency) => dependency.startsWith(".")
-    ? loadAppModule(resolve(dirname(path), dependency + ".ts"))
-    : requireDependency(dependency);
+  const load = (dependency) => {
+    if (!dependency.startsWith(".")) return requireDependency(dependency);
+    if (dependency.endsWith(".css")) return {};
+    const base = resolve(dirname(path), dependency);
+    return loadAppModule(existsSync(base + ".ts") ? base + ".ts" : base + ".tsx");
+  };
   new Function("require", "module", "exports", outputText)(load, record, record.exports);
   return record.exports;
 }
@@ -151,7 +154,7 @@ test("indent guides preserve source text and use four-column tab stops", () => {
   assert.equal(markup.replace(/<[^>]+>/g, ""), text);
 });
 
-test("both solve routes request three levels at generation time and never reject an answer for indentation", async t => {
+test("both solve routes prefer three levels and serve deeper solutions with an accurate notice", async t => {
   const normal = "def first(xs):\n    for x in xs:\n        if x > 0:\n            return x\n    return 0";
   const deep = normal.replace("            return x", "            if x:\n                return x");
   const question = { title: "首个正数", number: "", statement: "返回第一个正数，若无则返回零。", kind: "algorithm",
@@ -166,10 +169,8 @@ test("both solve routes request three levels at generation time and never reject
         calls.push(call);
         const format = call.text.format;
         assert.equal(format.strict, true);
-        const pattern = new RegExp(format.schema.properties.code.pattern);
-        assert.ok(pattern.test(normal) && pattern.test("") && pattern.test(normal + "\n\n"));
-        for (const code of [deep, normal + "\n\tx = 0", normal + "\n  x = 0"]) assert.equal(pattern.test(code), false);
-        // Even a nonconforming provider response must not revive the old HTTP 502 path.
+        assert.deepEqual(format.schema.properties.code, { type: "string" });
+        assert.match(call.instructions, /优先采用不超过 3 层/);
         return modelResponse({ ...report, code: deep });
       });
       const form = new FormData();
@@ -181,29 +182,51 @@ test("both solve routes request three levels at generation time and never reject
       const response = await (photo ? solvePhoto : solve)(request);
       const result = await response.json();
       assert.equal(response.status, 200, result.error);
+      assert.equal(result.status, "solved");
+      assert.match(result.message, /第 5 行达到 4 层/);
       assert.equal(result.code, deep);
       assert.equal(calls.length, 1);
     });
   }
 });
 
-test("existing template whitespace remains representable without admitting arbitrary new levels", async t => {
+test("a four-level template is returned intact with its original advisory and the depth notice", async t => {
   const template = "def f(x):\n\tif x:\n\t\tif x > 1:\n\t\t\tif x > 2:\n\t\t\t\treturn x\n\treturn 0";
   const question = { title: "阈值", number: "", kind: "algorithm", options: [], summary: "阈值。",
     statement: "大于二时返回原值，否则返回零。", template, editor: { mode: "function", coverage: "complete" } };
-  t.mock.method(globalThis, "fetch", async (_url, init) => {
-    const pattern = new RegExp(JSON.parse(init.body).text.format.schema.properties.code.pattern);
-    assert.ok(pattern.test(template));
-    assert.equal(pattern.test(template + "\n\t\t\t\t\treturn x"), false);
-    assert.equal(pattern.test(template + "\n                return x"), false);
+  t.mock.method(globalThis, "fetch", async () => {
     return modelResponse({ ...question, status: "solved", approach: "逐级判断。", complexity: "O(1)",
-      selectedOptions: [], message: "", code: template });
+      selectedOptions: [], message: "沿用题目模板。", code: template });
   });
   const response = await solve(new Request(site + "/api/solve-recognized", {
     method: "POST", headers: { "content-type": "application/json", "x-openai-key": key }, body: JSON.stringify(question),
   }));
   assert.equal(response.status, 200);
-  assert.equal((await response.json()).code, template);
+  const result = await response.json();
+  assert.equal(result.code, template);
+  assert.match(result.message, /第 5 行达到 4 层[\s\S]*沿用题目模板。/);
+});
+
+test("indentation notices ignore literal contents and comments, and identify the deepest real line", () => {
+  const { pythonIndentNotice } = appModule("python-template-guard.ts");
+  assert.equal(pythonIndentNotice('s = """\n                    data\n"""\n                # comment'), "");
+  assert.equal(pythonIndentNotice("def f(x):\n    for y in x:\n        if y:\n            return y"), "");
+  assert.match(pythonIndentNotice("def f(x):\n  for y in x:\n    if y:\n      if y > 2:\n        return y"), /第 5 行达到 4 层/);
+  assert.match(pythonIndentNotice("x = (\r\n                1 +\r\n                    2\r\n)"), /第 3 行达到 5 层/);
+});
+
+test("display shows the depth note and the complete copyable answer together", () => {
+  const { createElement } = require("react");
+  const { renderToStaticMarkup } = require("react-dom/server");
+  const CapturePanes = appModule("capture-panes.tsx").default;
+  const answer = "def f(xs):\n    for x in xs:\n        if x:\n            if x.valid:\n                return x";
+  const render = props => renderToStaticMarkup(createElement(CapturePanes, props));
+  const html = render({ answer, onCopy() {} });
+  assert.match(html, /第 5 行达到 4 层/);
+  assert.match(html, /复制代码/);
+  assert.equal(html.match(/<code[^>]*>([\s\S]*?)<\/code>/)[1].replace(/<[^>]+>/g, ""), answer);
+  assert.doesNotMatch(render({ answer: "print(1)" }), /缩进提示/);
+  assert.doesNotMatch(render({ answer: "A", choice: true }), /缩进提示/);
 });
 
 test("BISHI13 can recover with a shallow modular solution and the captured stdin loop", async t => {

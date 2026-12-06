@@ -1,5 +1,5 @@
 import { editorCoverages, editorEdits, editorModes, readEditor } from "../editor-template";
-import { inspectPythonProgram, pythonTemplateIssue } from "../python-template-guard";
+import { inspectPythonProgram, pythonIndentNotice, pythonTemplateIssue } from "../python-template-guard";
 import { maxIndentLevels, tabColumns } from "../code-indent";
 import { readLocatedRows } from "../editor-image-rows";
 import type { LocatedRow } from "../editor-image-rows";
@@ -142,18 +142,7 @@ const combinedInstructions = `你是题面整理工具。输入 fragments 是按
 
 const explicitLoopInstructions = "所有循环都写成完整的多行语句，如 for item in items: 下一行写缩进后的循环体。while 的循环体也另起一行。不要使用列表、集合或字典推导式，也不要使用生成器表达式，包括 sum(len(word) for word in words)。这类累加用初始化变量加逐项循环表示。不要用其他一行式写法来代替这些循环。";
 
-const indentInstructions = `从一开始就按最多 ${maxIndentLevels} 层设计实现，顶层为 0，每层 ${tabColumns} 个空格。最深层只能放简单语句，需要再开循环或分支时，把这部分独立为模块级辅助函数，或用提前返回和 continue。不要单纯把语句左移来压缩缩进。保留算法效率、完整循环和评测入口。必须照录的模板保留其原有空白，把新增逻辑放在浅层；只要题意清楚就继续解题。`;
-
-// Constrain the model's output as it is generated. Keep the public code field a Python string.
-function pythonCodePattern(template: string) {
-  const prefixes = new Set(Array.from({ length: maxIndentLevels }, (_, i) => " ".repeat((i + 1) * tabColumns)));
-  // Existing templates can use tabs, two-space suites or deeper immutable lines.
-  // Only their observed whitespace is added; the schema never contains the template text.
-  for (const match of template.matchAll(/^[ \t]+/gm)) prefixes.add(match[0]);
-  const indent = [...prefixes].map(prefix => prefix.replace(/\t/g, "\\t")).join("|");
-  const line = `(?:${indent})?(?:[^\\s][^\\r\\n]*)?`;
-  return `^${line}(?:\\n${line})*$`;
-}
+const indentInstructions = `优先采用不超过 ${maxIndentLevels} 层缩进的高效实现，顶层为 0，每层 ${tabColumns} 个空格。优先用提前返回、continue 或模块级辅助函数降低嵌套。若正确性、算法效率或固定模板确实需要更深的缩进，保留正确缩进，用 solved 返回完整可提交代码，在 approach 中简述原因。仅因缩进较深不得返回 unreadable、删减代码或移动语句改变语义。`;
 
 const answerInstructions = `你是题目练习助手。支持编程算法题、单选题和多选题。信息足够可靠地解题时才使用 solved。以中文撰写 summary 和 approach。
 算法题先根据最大输入规模、数据分布与内存限制比较可行解法，选择满足正确性和空间限制的已知最快算法。优先改善时间复杂度，同阶时减少 Python 热路径上的重复遍历、复制、排序与分配。说明耗时由哪一步决定，若能证明达到时间下界就给出理由，区分最坏、均摊或期望时间。运行毫秒数只能来自实测。
@@ -549,7 +538,10 @@ function answerResponse(report: ModelReport, question?: Question) {
   if (!title || !statement || !summary || !approach || (kind === "algorithm" && (!code || !complexity))) {
     return problem("模型未返回完整的题目分析，可以重新解题。", 502);
   }
-  if (kind === "algorithm") return reply({ ...base, status, approach, code, complexity, selectedOptions: [], message });
+  if (kind === "algorithm") {
+    const notice = [pythonIndentNotice(code), message].filter(Boolean).join("\n");
+    return reply({ ...base, status, approach, code, complexity, selectedOptions: [], message: notice });
+  }
 
   const selectedLabels = new Set(report.selectedOptions.map(normalizeLabel));
   const selectedOptions = options.map((option) => option.label).filter((label) => selectedLabels.has(label));
@@ -567,7 +559,7 @@ function answerResponse(report: ModelReport, question?: Question) {
   });
 }
 
-async function analyze(request: Request, key: string, content: InputContent[], format: AnalysisFormat, instructions: string, template = "") {
+async function analyze(request: Request, key: string, content: InputContent[], format: AnalysisFormat, instructions: string) {
   const optionsSchema = {
     type: "array",
     items: {
@@ -581,8 +573,7 @@ async function analyze(request: Request, key: string, content: InputContent[], f
     status: { type: "string", enum: format.statuses },
     kind: { type: "string", enum: questionKinds },
     options: optionsSchema,
-    ...Object.fromEntries(format.fields.map((field) => [field,
-      field === "code" ? { type: "string", pattern: pythonCodePattern(template) } : { type: "string" }])),
+    ...Object.fromEntries(format.fields.map((field) => [field, { type: "string" }])),
     ...(format.includesBoxes ? { boxes: { type: "array", items: { type: "string" } } } : {}),
     ...(format.includesReview ? { items: { type: "array", items: { type: "object", additionalProperties: false,
       properties: { slot: { type: "integer" }, line: { type: "integer" }, text: { type: "string" } }, required: ["slot", "line", "text"] } } } : {}),
@@ -843,8 +834,7 @@ type SolveValidationIssue = {
 
 async function analyzeAnswer(request: Request, key: string, content: InputContent[], format: AnalysisFormat,
   instructions: string, question?: Question) {
-  const report = await analyze(request, key, content, format, instructions,
-    question?.editor?.coverage === "not_visible" ? "" : question?.template);
+  const report = await analyze(request, key, content, format, instructions);
   if (report instanceof Response) return report;
   const editor = question?.editor ?? report.editor;
   const template = editor?.coverage === "not_visible" ? "" : question?.template ?? report.template;
@@ -912,7 +902,7 @@ async function analyzeAnswer(request: Request, key: string, content: InputConten
       : "请对照上一份候选代码和校验提示，定位出错行并修正实现。";
     const prior = redesign ? { previousApproach: candidate.approach } : { previousCandidateCode: candidate.code };
     const next = await analyze(request, key, [...originalContent, { type: "input_text", text: JSON.stringify(prior) }],
-      format, `${instructions}\n上一份候选答案仅供对照。校验提示：${issue.retry}\n${feedback}`, preserveTemplate ? template : "");
+      format, `${instructions}\n上一份候选答案仅供对照。校验提示：${issue.retry}\n${feedback}`);
     if (next instanceof Response) return next;
     candidate = next;
   }
