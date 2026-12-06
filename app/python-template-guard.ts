@@ -1,0 +1,328 @@
+import { leadingIndent, maxIndentLevels, tabColumns } from "./code-indent";
+
+type PythonStatement = {
+  raw: string;
+  code: string;
+  indent: number;
+  line: number;
+  start: number;
+  end: number;
+  suite: boolean;
+  semicolon: boolean;
+  markedTodo: boolean;
+  body: PythonStatement[];
+};
+
+const declaration = /^(?:(?:async\s+)?def|class)\s+([_\p{ID_Start}][\p{ID_Continue}]*)/u;
+const todo = /(?:\bTODO\b|\bFIXME\b|待实现|请实现|补全代码)/iu;
+const stub = /^(?:pass|\.\.\.|raise\s+NotImplementedError(?:\s*\([^]*\))?)$/u;
+const tokenPattern = /#[^\n]*|"""(?:\\[^]|(?!""")[^\\])*(?:"""|(?![^]))|'''(?:\\[^]|(?!''')[^\\])*(?:'''|(?![^]))|"(?:\\[^]|[^"\\\n])*"|'(?:\\[^]|[^'\\\n])*'|\\\n|\n|\S/gu;
+
+function pythonStatements(source: string) {
+  const root: PythonStatement[] = [];
+  const suites: PythonStatement[] = [];
+  let start = 0;
+  let line = 1;
+  let depth = 0;
+  let codeEnd = 0;
+  let colon = -1;
+  let semicolon = false;
+  let markedTodo = false;
+
+  function finish(end: number) {
+    const raw = source.slice(start, end);
+    if (raw.trim()) {
+      const code = source.slice(start, codeEnd).trim();
+      const spaces = /^[ \t]*/.exec(raw)?.[0] ?? "";
+      const indent = [...spaces].reduce((width, char) => char === "\t" ? width + 8 - width % 8 : width + 1, 0);
+      let parent = suites.length - 1;
+      while (parent >= 0 && suites[parent].indent >= indent) parent--;
+      // Comment indentation is not significant to Python's syntax.
+      if (code) suites.length = parent + 1;
+      const siblings = parent < 0 ? root : suites[parent].body;
+      const inlineStart = colon + 1;
+      const inlineStub = !semicolon && colon >= start && declaration.test(code) &&
+        stub.test(source.slice(inlineStart, codeEnd).trim());
+      const statement: PythonStatement = {
+        raw: inlineStub ? source.slice(start, inlineStart) : raw,
+        code: inlineStub ? source.slice(start, inlineStart).trim() : code,
+        indent, line, start, end, semicolon, markedTodo, suite: inlineStub || colon === codeEnd - 1 && colon >= start,
+        body: [],
+      };
+      siblings.push(statement);
+      if (inlineStub) {
+        statement.body.push({
+          raw: source.slice(inlineStart, end), code: source.slice(inlineStart, codeEnd).trim(),
+          indent: indent + 1, line, start: inlineStart, end, suite: false, semicolon: false, markedTodo, body: [],
+        });
+      } else if (statement.suite) {
+        suites.push(statement);
+      }
+    }
+    line += raw.split("\n").length;
+    start = end + 1;
+    codeEnd = start;
+    colon = -1;
+    semicolon = false;
+    markedTodo = false;
+  }
+
+  for (const match of source.matchAll(tokenPattern)) {
+    const token = match[0];
+    if (token.startsWith("#")) {
+      markedTodo ||= todo.test(token);
+      continue;
+    }
+    if (token === "\\\n") continue;
+    if (token === "\n") {
+      if (depth === 0) finish(match.index);
+      continue;
+    }
+    codeEnd = match.index + token.length;
+    if (token === "(" || token === "[" || token === "{") depth++;
+    if (token === ")" || token === "]" || token === "}") depth = Math.max(0, depth - 1);
+    if (depth === 0 && token === ":") colon = match.index;
+    if (depth === 0 && token === ";") semicolon = true;
+  }
+  if (start < source.length) finish(source.length);
+  return root;
+}
+
+function isTodo(statement: PythonStatement) {
+  return !statement.code && statement.markedTodo;
+}
+
+function isDocstring(statement: PythonStatement) {
+  const text = statement.code.replace(/^[rRuU](?=["'])/u, "");
+  if (!/^["']/u.test(text)) return false;
+  const first = text.matchAll(tokenPattern).next().value;
+  return first?.[0] === text;
+}
+
+function mutableStatements(statements: PythonStatement[], owner?: PythonStatement) {
+  const executable = statements.filter(statement => !!statement.code);
+  // A leading docstring is part of the interface and stays intact.
+  const body = executable[0] && isDocstring(executable[0]) ? executable.slice(1) : executable;
+  return new Set(statements.filter((statement, index) => {
+    if (isTodo(statement)) return true;
+    if (statement.semicolon) return false;
+    const marked = statement.markedTodo || (index > 0 && isTodo(statements[index - 1]));
+    return stub.test(statement.code)
+      ? marked || !!owner && declaration.test(owner.code) && body.length === 1
+      : marked && /^return\s+(?:None|\.\.\.)$/u.test(statement.code);
+  }));
+}
+
+function hasEmptySuite(statement: PythonStatement) {
+  return statement.suite && declaration.test(statement.code) && !statement.body.some(line => line.code);
+}
+
+function hasPlaceholder(statement: PythonStatement): boolean {
+  return hasEmptySuite(statement) || mutableStatements(statement.body, statement).size > 0 || statement.body.some(hasPlaceholder);
+}
+
+function blockText(source: string, statement: PythonStatement): string {
+  let last = statement;
+  while (last.body.length) last = last.body[last.body.length - 1];
+  return source.slice(statement.start, last.end);
+}
+
+const identifier = /^[_\p{ID_Start}][\p{ID_Continue}]*$/u;
+const assignment = /^([_\p{ID_Start}][\p{ID_Continue}]*)(?:[ \t]*:[^=\n]+?)?[ \t]*=(?!=)/u;
+const reserved = new Set(["__name__", "__builtins__", "input", "print", "open", "len", "int", "str", "list", "set", "dict", "range"]);
+
+function supportingBindings(statement: PythonStatement): string[] | undefined {
+  if (statement.semicolon) return undefined;
+  if (!statement.code) return [];
+  const named = declaration.exec(statement.code);
+  if (named) return [named[1]];
+  const assigned = assignment.exec(statement.code);
+  if (assigned) return [assigned[1]];
+  const imported = /^(?:from\s+[^;\n]+?\s+)?import\s+([^]+)$/u.exec(statement.code);
+  if (!imported) return undefined;
+  const bindings = imported[1].replace(/\\\n|#[^\n]*|[()]/g, "").split(",").map(part => part.trim()).filter(Boolean)
+    .map(part => part.split(/\s+as\s+/u).at(-1)?.split(".")[0] ?? "");
+  return bindings.length && bindings.every(name => identifier.test(name)) ? bindings : undefined;
+}
+
+const namedCall = /^([_\p{ID_Start}][\p{ID_Continue}]*)[ \t]*\([ \t]*\)$/u;
+const scriptGuard = /^if[ \t]+__name__[ \t]*==[ \t]*(?:"__main__"|'__main__')[ \t]*:[ \t]*([^]*?)$/u;
+
+function callsNewEntry(statement: PythonStatement, name: string) {
+  if (statement.semicolon || statement.indent !== 0) return false;
+  if (namedCall.exec(statement.code)?.[1] === name && !statement.body.length) return true;
+  const guard = scriptGuard.exec(statement.code);
+  if (!guard) return false;
+  if (guard[1]) return namedCall.exec(guard[1])?.[1] === name && !statement.body.length;
+  const body = statement.body.filter(line => !!line.code);
+  return body.length === 1 && !body[0].body.length && namedCall.exec(body[0].code)?.[1] === name;
+}
+
+type PythonDefinition = { name: string; scope: string; topLevel: boolean; hasSelf: boolean };
+
+const functionHeader = /^(?:async[ \t]+)?def[ \t]+([_\p{ID_Start}][\p{ID_Continue}]*)[ \t]*\([ \t\n]*(self(?=[ \t\n,:)=]))?/u;
+const classHeader = /^class[ \t]+([_\p{ID_Start}][\p{ID_Continue}]*)/u;
+const functionCall = /(?<![.\p{ID_Continue}])([_\p{ID_Start}][\p{ID_Continue}]*)\s*\(/gu;
+const standardIo = /(?<![.\p{ID_Continue}])(?:input|print)\s*\(|\b(?:sys\.(?:stdin|stdout)|(?:stdin|stdout)\.(?:buffer|read|readline|readlines|write|writelines))\b|(?<![.\p{ID_Continue}])open\s*\(\s*[01](?=\s*[,)\n])/u;
+
+function withoutPythonLiterals(code: string) {
+  return code.replace(tokenPattern, token =>
+    token.startsWith("#") || token.startsWith('"') || token.startsWith("'") ? " " : token);
+}
+
+/** Read entry and signature evidence from code, without executing generated Python. */
+export function inspectPythonProgram(source: string) {
+  const normalized = source.replace(/\r\n?/g, "\n");
+  const root = pythonStatements(normalized);
+  const overLimit = normalized.split("\n").findIndex(line => leadingIndent(line).columns > maxIndentLevels * tabColumns);
+  let excessIndentLine = overLimit === -1 ? undefined : overLimit + 1;
+  const definitions: PythonDefinition[] = [];
+  const classes: string[] = [];
+
+  function collect(block: PythonStatement[], scope: string, level: number) {
+    for (const statement of block) {
+      if (level > maxIndentLevels && statement.code && (!excessIndentLine || statement.line < excessIndentLine)) {
+        excessIndentLine = statement.line;
+      }
+      const type = classHeader.exec(statement.code);
+      const func = functionHeader.exec(statement.code);
+      const name = type?.[1] ?? func?.[1];
+      const nested = name ? (scope ? scope + "." + name : name) : scope;
+      if (type) classes.push(nested);
+      if (func) definitions.push({
+        name: func[1], scope, topLevel: !scope && statement.indent === 0, hasSelf: !!func[2],
+      });
+      collect(statement.body, nested, level + 1);
+    }
+  }
+
+  const moduleFunctions = new Map<string, PythonStatement>();
+  const inspected = new Set<PythonStatement>();
+  const moduleCalls: string[] = [];
+  const guardedCalls: string[] = [];
+  let moduleIo = false;
+  let executableIo = false;
+
+  function execution(block: PythonStatement[], scope: "module" | "guard" | "function") {
+    for (const statement of block) {
+      const func = functionHeader.exec(statement.code);
+      if (func && scope === "module" && statement.indent === 0) moduleFunctions.set(func[1], statement);
+      if (func || classHeader.test(statement.code) || /^(?:import|from)\b/u.test(statement.code) ||
+          /^if[ \t]+(?:False|0)[ \t]*:/u.test(statement.code) || !statement.code) continue;
+      const lane = scope === "module" && scriptGuard.test(statement.code) ? "guard" : scope;
+      const code = withoutPythonLiterals(statement.code);
+      if (/^(?:[_\p{ID_Start}][\p{ID_Continue}]*\s*=\s*)?lambda\b/u.test(code)) continue;
+      if (standardIo.test(code)) {
+        if (lane !== "function") moduleIo = true;
+        executableIo = true;
+      }
+      for (const [, name] of code.matchAll(functionCall)) {
+        const target = moduleFunctions.get(name);
+        if (!target) continue;
+        if (lane === "module") moduleCalls.push(name);
+        if (lane === "guard") guardedCalls.push(name);
+        if (inspected.has(target)) continue;
+        inspected.add(target);
+        execution(target.body, "function");
+      }
+      execution(statement.body, lane);
+    }
+  }
+
+  collect(root, "", 0);
+  execution(root.filter(statement => statement.indent === 0), "module");
+  return { definitions, classes, moduleCalls, guardedCalls, moduleIo, executableIo, excessIndentLine };
+}
+
+/**
+ * Keep every captured implemented statement at its original scope. Only a stub's
+ * replacement slot and new module declarations may introduce statements.
+ */
+export function pythonTemplateIssue(template: string, candidate: string, newEntry?: string): string | undefined {
+  const originalSource = template.replace(/\r\n?/g, "\n");
+  const candidateSource = candidate.replace(/\r\n?/g, "\n");
+  const original = pythonStatements(originalSource);
+  const proposed = pythonStatements(candidateSource);
+  const used = new Set([...reserved, ...original.flatMap(statement => supportingBindings(statement) ?? [])]);
+  const blockContinuation = /^(?:elif|else|except|finally)\b/u;
+  const mayAppendEntry = !!newEntry && !original.some(statement => callsNewEntry(statement, newEntry));
+
+  function compare(before: PythonStatement[], after: PythonStatement[], owner?: PythonStatement): string | undefined {
+    const editable = mutableStatements(before, owner);
+    const fillEmptySuite = !!owner && hasEmptySuite(owner);
+    const classBindings = owner && classHeader.test(owner.code)
+      ? new Set(before.flatMap(statement => supportingBindings(statement) ?? [])) : undefined;
+    let current = 0;
+    let next = 0;
+    while (current < before.length || next < after.length) {
+      const existing = before[current];
+      const replacement = after[next];
+      if (existing && editable.has(existing)) {
+        const start = current;
+        while (current < before.length && editable.has(before[current])) current++;
+        const expected = before[current];
+        const first = next;
+        while (next < after.length && (!expected || after[next].raw !== expected.raw)) next++;
+        if (before.slice(start, current).some(statement => !!statement.code) &&
+            !after.slice(first, next).some(statement => statement.code && !stub.test(statement.code))) {
+          return "请实现原第 " + existing.line + " 行的占位代码。";
+        }
+        continue;
+      }
+      if (existing && replacement?.raw === existing.raw) {
+        if (hasPlaceholder(existing)) {
+          const issue = compare(existing.body, replacement.body, existing);
+          if (issue) return issue;
+        } else if (blockText(originalSource, existing) !== blockText(candidateSource, replacement)) {
+          return "请原样保留原第 " + existing.line + " 行起的已实现代码，包括原有的函数体和入口。";
+        }
+        current++;
+        next++;
+        continue;
+      }
+      if (!owner && !existing && replacement && mayAppendEntry && newEntry && used.has(newEntry) &&
+          callsNewEntry(replacement, newEntry) && after.slice(next + 1).every(statement => !statement.code)) {
+        next++;
+        continue;
+      }
+      if (fillEmptySuite && replacement && (!existing || !!replacement.code)) {
+        next++;
+        continue;
+      }
+      if (classBindings && replacement && !before[current - 1]?.code.startsWith("@")) {
+        const helper = functionHeader.exec(replacement.code)?.[1];
+        if (helper && !helper.startsWith("__") && !classBindings.has(helper)) {
+          classBindings.add(helper);
+          next++;
+          continue;
+        }
+      }
+      if (!owner && replacement && replacement.indent === 0 && !blockContinuation.test(existing?.code ?? "") &&
+          !before[current - 1]?.code.startsWith("@")) {
+        const added = supportingBindings(replacement);
+        if (replacement.code.startsWith("@")) {
+          const helper = after.slice(next + 1).find(statement => statement.code && !statement.code.startsWith("@"));
+          const name = helper && functionHeader.exec(helper.code)?.[1];
+          if (name && !used.has(name)) {
+            next++;
+            continue;
+          }
+        }
+        if (added && added.every(name => !used.has(name))) {
+          for (const name of added) used.add(name);
+          next++;
+          continue;
+        }
+      }
+      return existing
+        ? "请原样保留模板中的第 " + existing.line + " 行，且只在空缺位置实现逻辑。"
+        : "请删除原模板已实现部分中多加的语句。";
+    }
+    if (fillEmptySuite && !after.some(statement => statement.code && !stub.test(statement.code))) {
+      return "请补全原第 " + owner.line + " 行声明中空缺的代码。";
+    }
+  }
+
+  return compare(original, proposed);
+}
+

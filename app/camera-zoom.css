@@ -1,0 +1,39 @@
+.camera-zoom {
+  display: flex;
+  flex: none;
+  align-items: center;
+  color: #f4fff8;
+}
+
+@media (orientation: portrait) {
+  .camera-zoom { display: none; }
+}
+
+.camera-zoom button {
+  display: grid;
+  place-items: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  pointer-events: auto;
+  touch-action: manipulation;
+  background: transparent;
+  color: inherit;
+}
+
+.camera-zoom button:not(:disabled):hover { color: #c8f6d6; }
+.camera-zoom button:focus-visible { outline-color: #9ee2b9; outline-offset: -3px; }
+
+.camera-zoom-value {
+  display: block;
+  min-width: 36px;
+  padding-inline: 1px;
+  text-align: center;
+  font-size: .875rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+  white-space: nowrap;
+}

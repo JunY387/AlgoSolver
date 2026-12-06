@@ -1,0 +1,11 @@
+Browser speech engine source and license
+
+This directory includes the unmodified browser runtime and model assets
+from PicoVox 2.0.5, distributed under the MIT License. The license text
+accompanies the runtime at picovox-2.0.5/LICENSE.
+
+Project source:
+https://github.com/craigahobbs/picovox
+
+Exact npm release:
+https://registry.npmjs.org/picovox/-/picovox-2.0.5.tgz
