@@ -1,0 +1,4 @@
+// Copy to Scripts/phone.local.xcconfig and use your own identifier. Keep it, because the pairing is tied to it.
+RELAY_PHONE_ID = dev.yourname.relayphone
+// Optional. With your team ID here, Xcode does not have to write it into the shared project.
+// DEVELOPMENT_TEAM = ABCDE12345

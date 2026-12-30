@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <key>CFBundleExecutable</key><string>Relay</string>
+    <key>CFBundleIdentifier</key><string>app.relaybeta.mac</string>
+    <key>CFBundleName</key><string>Relay</string>
+    <key>CFBundleDisplayName</key><string>Relay</string>
+    <key>CFBundleIconFile</key><string>Relay</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>0.6.7</string>
+    <key>CFBundleVersion</key><string>13</string>
+    <key>LSMinimumSystemVersion</key><string>26.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>NSMicrophoneUsageDescription</key><string>在你选择单人试说或同时记录自己的发言时，本机转写麦克风声音。</string>
+    <key>NSAudioCaptureUsageDescription</key><string>根据你的选择转写指定应用或全部系统声音，提供模拟面试提示。</string>
+    <key>NSLocalNetworkUsageDescription</key><string>把提词内容显示到你配对过的 iPhone 上。</string>
+    <key>NSBonjourServices</key><array><string>_relay-prompt._tcp</string></array>
+</dict></plist>

@@ -1,0 +1,23 @@
+# Build output
+.build/
+dist/
+
+# Personal settings and data. Never commit keys, resumes, libraries or transcripts.
+Scripts/local.env
+Scripts/phone.local.xcconfig
+.env
+.env.*
+local/
+Relay-个人资料库*.json
+library.json
+docs/effort-bench/**/*.jsonl
+docs/effort-bench/**/*.json
+docs/effort-bench/**/blind.md
+docs/effort-bench/**/run.log
+
+.DS_Store
+*.xcuserstate
+xcuserdata/
+__pycache__/
+.vscode/
+.idea/
