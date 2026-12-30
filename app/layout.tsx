@@ -2,9 +2,9 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "算法题助手 · 拍照解题",
+  title: "面试练习 · Algo Solver 与 Relay",
   icons: { icon: "/favicon.svg" },
-  description: "用手机识别算法题、单选题和多选题，查看解答和解析。",
+  description: "用 Algo Solver 拍照解题，或用 Relay 练习英文面试对话。",
 };
 
 export const viewport: Viewport = { viewportFit: "cover" };

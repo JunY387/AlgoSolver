@@ -1,0 +1,5 @@
+// Settings of the iPhone app. A free Apple account can only use an identifier nobody else has registered,
+// so set your own in Scripts/phone.local.xcconfig (ignored by git). See Scripts/phone.local.xcconfig.example.
+RELAY_PHONE_ID = app.relaybeta.phone
+#include? "../Scripts/phone.local.xcconfig"
+PRODUCT_BUNDLE_IDENTIFIER = $(RELAY_PHONE_ID)

@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; media-src 'self' file:;">
+<title>Relay · 多轮对话练习</title>
+<style>
+:root{font:15px/1.6 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;color:#15212c;background:#f3f6f8;--accent:#145e84;--line:#d9e1e7}
+*{box-sizing:border-box}
+body{margin:0;padding:clamp(16px,6vh,72px) 20px}
+main{max-width:780px;margin:auto}
+header,nav,.meta,footer,.brand,.icon,button{display:flex;align-items:center}
+header,.meta,footer{justify-content:space-between;gap:16px}
+header{margin:0 0 32px}
+.brand{gap:10px;font-weight:750;font-size:25px;letter-spacing:-.7px}
+.icon{gap:3px;width:35px;height:35px;background:linear-gradient(140deg,#254862,#0b131c);justify-content:center;border-radius:10px}
+.icon i{width:2.5px;height:9px;border-radius:2px;background:#9cd8fa}
+.icon i:nth-child(even){height:17px}
+.icon i:nth-child(3){height:24px;background:white}
+small{color:#586979;font-weight:500;font-size:13px}
+nav{gap:7px;flex-wrap:wrap;margin:12px 0 18px}
+button{cursor:pointer;font:inherit;font-size:14px;font-weight:520;justify-content:center;border:1px solid var(--line);border-radius:10px;background:white;color:#344959;padding:8px 15px}
+button:hover{background:#ebf3f8;color:var(--accent)}
+button:focus-visible{outline:3px solid #3792c0;outline-offset:3px}
+nav button[aria-pressed="true"]{background:#e1eef6;border-color:#b2cedf;color:var(--accent)}
+article{padding:clamp(19px,4.8vw,44px);background:white;border:1px solid var(--line);border-radius:14px;box-shadow:0 7px 22px #131b2408}
+.meta{font-size:13px;color:var(--accent);font-weight:650}
+#steps{display:flex;gap:6px}
+#steps i{width:32px;height:4px;background:#e1e9ef;border-radius:5px}
+#steps i.on{background:var(--accent)}
+h1{font-size:clamp(24px,4vw,34px);line-height:1.29;letter-spacing:-.65px;margin:24px 0 28px;min-height:3.9em;text-wrap:balance}
+audio{display:block;width:100%;accent-color:var(--accent)}
+#hint{margin:24px 0;font-size:15px;color:#344959;background:#eaf0f4;padding:14px 18px;border-radius:12px}
+footer{border-top:1px solid var(--line);padding-top:23px}
+button:disabled{opacity:.42;cursor:default}
+#next{background:var(--accent);color:white;border-color:var(--accent)}
+#next:hover{background:#0e4767}
+aside{margin:24px 6px;color:#586979;font-size:14px;line-height:1.8}
+aside b{color:#304757;font-weight:600}
+@media(max-width:540px){button{padding:7px 12px}nav{gap:5px}h1{min-height:auto}header{margin-bottom:20px}}
+</style>
+</head>
+<body>
+<main>
+<header><div class="brand"><span class="icon" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>Relay</div><small>本机练习 · 英文语音</small></header>
+<nav aria-label="场景"></nav>
+<article>
+<div class="meta"><span id="position"></span><span id="steps" aria-hidden="true"></span></div>
+<h1 id="line" lang="en" aria-live="polite"></h1>
+<audio controls preload="metadata" aria-label="播放本句"></audio>
+<p id="hint"></p>
+<footer><button id="prev">上一句</button><button id="next">下一句 →</button></footer>
+</article>
+<aside><b>先在 Relay 开始收音</b>，选择本页所在的浏览器，逐句播放。想让追问参考你的回答，请戴耳机并勾选「也记我说的」。切换场景前可清空「本次记录」。<br>本页只播放本地合成语音。Relay 开启云端回答后，生成回答会使用 API 额度。</aside>
+</main>
+<script>
+const sets = [
+  ["系统设计",[
+    ["Practice","How would you design a rate limiter?","先试自动答题。也可以在「读屏答题」里框选上面的英文题目。"],
+    ["Limit","Assume each user can send at most one hundred requests per minute.","这句补充了限制。留意新的回答是否沿用刚才的限流方案。"],
+    ["Race","What happens if two requests arrive at exactly the same time?","听听回答有没有解释并发请求如何影响计数。"]]],
+  ["代码追问",[
+    ["Function","Write a Python function that returns the first repeated number in a list.","先看思路和代码。对 [4, 2, 4]，这次应返回数字 4。"],
+    ["Change","Change the function so it returns the index of the second occurrence instead.","需求变了。同一个输入按从零开始的下标计算，这次应返回 2。"],
+    ["Complexity","What is the time and space complexity?","检查它是否沿用上一版实现，简短解释复杂度。也可试试「短」和「还原」。"]]],
+  ["个人经历",[
+    ["Introduction","Can you give me a brief introduction?","看它是否优先使用你已核实的个人问答。没有个人背景时会显示示例。"],
+    ["Team","Tell me about a time you disagreed with a teammate.","用自己的话回答。可以在说到一半时播放下一句，检查它是否等你停下来。"],
+    ["Lesson","What did you learn from that?","这次应结合刚才的分歧谈收获。核对有没有添加你没说过的结果或数字。"]]],
+  ["小组讨论",[
+    ["Discuss","The demo is on Friday, and the search results are still inconsistent. I think we should cut the scope.","这是讨论中的陈述。选「小组讨论」，等字幕完整后，单击这段英文接话，整段会标黄。"],
+    ["Invite","I would love to hear your thoughts on this.","对方在邀请你发言。即使没有问号，也应自动给出回应。"]]]
+];
+const el = id => document.getElementById(id);
+const player = document.querySelector("audio"), nav = document.querySelector("nav");
+let group = 0, index = 0;
+function show(g,i) {
+  const [name,lines] = sets[g], [file,question,tip] = lines[i];
+  player.pause();
+  group=g; index=i;
+  [...nav.children].forEach((b,j)=>b.setAttribute("aria-pressed",String(j===g)));
+  el("position").textContent=name+"　"+(i+1)+" / "+lines.length;
+  el("steps").replaceChildren(...lines.map((_,j)=>{const bar=document.createElement("i");if(j<=i)bar.className="on";return bar;}));
+  el("line").textContent=question; el("hint").textContent=tip;
+  player.src=(file==="Practice"?"":"PracticeClips/")+file+".wav";
+  el("prev").disabled=i===0;
+  el("next").textContent=i+1===lines.length?"重新练习 ↻":"下一句 →";
+}
+sets.forEach(([name],i)=>{const b=document.createElement("button");b.textContent=name;b.onclick=()=>show(i,0);nav.append(b);});
+el("prev").onclick=()=>show(group,Math.max(0,index-1));
+el("next").onclick=()=>show(group,(index+1)%sets[group][1].length);
+show(0,0);
+</script>
+</body>
+</html>

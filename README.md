@@ -1,4 +1,19 @@
-# 算法题助手 · 拍照解题与代码解析
+# 面试练习 · Algo Solver 与 Relay
+
+运行 `npm ci` 和 `npm run dev`，打开控制台显示的地址。Windows、macOS 和 Cloudflare 使用同一套网页。两个入口都能通过「返回首页」切换练习。
+
+| 地址 | 功能 |
+| --- | --- |
+| `/` | 选择 Algo Solver 或 Relay |
+| `/algo-solver` | 拍照解题、历史记录和双设备配对 |
+| `/display` | 接收 Algo Solver 的答案 |
+| `/relay` | 系统设计、代码追问、个人经历和小组讨论的英文语音练习 |
+
+## Relay · 英语模拟面试
+
+选择一个场景，播放英文问题，试着用英语回答后点「下一句」。练习页只播放预录语音，不申请麦克风权限，也不调用模型。仅用于模拟练习。
+
+`vendor/relay/` 保存了 [Relay 0.6.7 的源码](https://github.com/UTSGJohnsonSong/relay-mac-beta/tree/54e6ed17946b37fe6da016cd4effd0ca601e70f3)，不含安装包、校验文件和 GitHub 工作流。`app/relay/` 将其中的 `Resources/Practice.html` 适配为独立的浏览器页面。开发和构建时会从仓库内复制语音到 `public/relay/`，无需额外克隆仓库、安装 Xcode 或启动第二个进程。原生收音、实时转写和悬浮提词仍需使用 Mac 客户端。
 
 ## Algo Solver · 解题与看题
 

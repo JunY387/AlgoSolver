@@ -6,6 +6,7 @@ import {
   ArrowRight, Camera, Check, CircleAlert, Clipboard, CodeXml, Download, History, ImagePlus,
   KeyRound, LoaderCircle, Monitor, ScanLine, Terminal, Volume2, X,
 } from "lucide-react";
+import BackToHome from "../back-to-home";
 import { normalizePhoto } from "../camera";
 import { sourcePhotoPreview } from "../source-photo";
 import Scanner, { enterScannerFullscreen, leaveScannerFullscreen } from "../scanner";
@@ -600,6 +601,7 @@ export default function AlgoSolver() {
           <main className={`workspace${view === "answer" ? " answer-workspace" : ""}`}>
             {view === "home" && (
               <>
+                <BackToHome className="solver-back" />
                 <div className="intro"><h1>选择模式</h1><p>用横屏相机扫描，或从图片收录。</p></div>
                 <div className="solver-modes">
                   <section className="panel solver-option">
