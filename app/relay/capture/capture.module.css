@@ -1,0 +1,59 @@
+.main {
+  max-width: 550px;
+  margin: auto;
+  padding: clamp(22px, 7vh, 66px) max(16px, env(safe-area-inset-right))
+    max(22px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+}
+.main[data-preview="true"] { max-width: 800px; padding-top: 18px; }
+.main h1 { font-size: clamp(1.5rem, 4vw, 2rem); margin: 0 0 14px; letter-spacing: -.035em; line-height: 1.25; }
+.main p { margin: 0; font-size: .92rem; color: var(--muted); }
+.panel {
+  display: grid;
+  gap: 14px;
+  padding: clamp(17px, 4vw, 26px);
+  border: 1px solid var(--border);
+  background: white;
+  border-radius: 18px;
+  box-shadow: 0 6px 16px #17384d06;
+}
+.panel label { font-weight: 650; }
+.panel input {
+  width: 100%;
+  min-width: 0;
+  text-align: center;
+  padding: 8px 0 8px .3em;
+  color: #17384d;
+  font-size: clamp(1.65rem, 8vw, 2.1rem);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .3em;
+  border: 1px solid #cbd9e4;
+  border-radius: 11px;
+  background: #fafcfe;
+}
+.panel input::placeholder { color: #9aaebe; }
+.panel .primary { color: white; background: var(--blue); border-color: var(--blue); }
+.panel .primary:enabled:hover { background: #104d70; }
+.panel .disconnect { color: #a03a2b; }
+.head, .head span, .actions, .note { display: flex; align-items: center; gap: 8px; }
+.head, .actions { flex-wrap: wrap; justify-content: space-between; }
+.head span { color: var(--blue); font-size: .88rem; font-weight: 650; }
+.head span[data-live="true"] { color: #a03a2b; }
+.actions button { flex: 1 0 auto; }
+.preview {
+  display: block;
+  width: 100%;
+  max-height: 53dvh;
+  object-fit: contain;
+  background: #0d2335;
+  border-radius: 11px;
+}
+.main .message { color: #8e3028; background: #ffebe6; border-radius: 10px; padding: 10px 14px; margin-top: 12px; }
+.main .note { margin: 15px 3px; font-size: .84rem; align-items: flex-start; }
+.note svg { flex: none; margin-top: 3px; }
+@media (orientation: landscape) and (max-height: 540px) {
+  .main[data-preview="true"] h1 { display: none; }
+  .main[data-preview="true"] .panel { grid-template-columns: 1.4fr 1fr; padding: 12px; gap: 9px 14px; }
+  .preview { grid-area: 1 / 1 / 4 / 2; max-height: 65dvh; align-self: center; }
+  .panel .actions button { padding-inline: 9px; font-size: .82rem; gap: 5px; }
+}

@@ -34,7 +34,12 @@
 .tabs a:hover { background: #f1f6fb; }
 .room .tabs button[aria-pressed="true"] { color: #104f76; background: white; box-shadow: 0 1px 5px #1b395814; }
 .title, .head { justify-content: space-between; }
-.title { margin-bottom: 16px; flex-wrap: wrap; }
+.title { margin-bottom: 16px; flex-wrap: wrap; justify-content: flex-start; gap: 10px 16px; }
+.title .status button { color: #9f3d32; padding: 4px 8px; font-size: .8rem; min-height: 32px; }
+.title[data-sticky="true"] {
+  position: sticky; top: 0; z-index: 2; margin-top: -10px; margin-bottom: 6px;
+  padding-block: max(10px, env(safe-area-inset-top)) 10px; background: #f1f5f9;
+}
 .intro { margin: -7px 0 18px; font-size: .93rem; color: var(--muted); line-height: 1.6; }
 .title h1 { margin: 0; font-size: clamp(1.55rem, 3.2vw, 2rem); letter-spacing: -.04em; line-height: 1.25; }
 .status { font-weight: 600; font-size: .88rem; color: var(--muted); }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { ArrowLeft, ArrowRight, BookUser, FileText, FolderOpen, LockKeyhole, PencilLine, ShieldCheck, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, BookUser, FileText, FolderOpen, LockKeyhole, PencilLine, ShieldCheck, Smartphone, X } from "lucide-react";
 import Editor from "./editor";
 import { deriveKeys, emptyContents, inspectVault, remove, save, unlock, validate,
   type Contents, type Metadata, type Vault } from "./vault";
@@ -9,11 +9,12 @@ import s from "./background.module.css";
 
 type Props = {
   current: Vault | null;
+  showCapture?: boolean;
   onChange: (vault: Vault | null) => void;
   onCancel: () => void;
 };
 
-export default function BackgroundDialog({ current, onChange, onCancel }: Props) {
+export default function BackgroundDialog({ current, showCapture, onChange, onCancel }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [mode, setMode] = useState<"entry" | "edit" | "create" | "delete">(current ? "edit" : "entry");
   const [meta, setMeta] = useState<Metadata>();
@@ -166,6 +167,9 @@ export default function BackgroundDialog({ current, onChange, onCancel }: Props)
                 </div>}
               <button type="button" className={s.skip} disabled={busy} onClick={onCancel}>跳过，直接使用</button>
               <small><ShieldCheck size={15} />{existing ? "跳过后，本次练习不会读取背景资料。" : "独立密码保护，跳过也能练习。"}</small>
+              {showCapture && <a className={s.capture} href="/relay/capture">
+                <Smartphone size={16} />用这台设备作为收录端<ArrowRight size={15} />
+              </a>}
             </>
           ) : mode === "create" ? (
             <>

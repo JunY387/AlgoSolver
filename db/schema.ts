@@ -36,3 +36,20 @@ export const relayBackgroundChunks = sqliteTable("relay_background_chunks", {
   position: integer("position").notNull(),
   ciphertext: text("ciphertext").notNull(),
 }, table => [primaryKey({ columns: [table.vaultId, table.position] })]);
+
+// Short-lived WebRTC signaling only. The Relay camera stream and solver
+// results travel outside these tables.
+export const relayPairs = sqliteTable("relay_pairs", {
+  code: text("code").primaryKey(),
+  displayHash: text("display_hash").notNull(),
+  captureHash: text("capture_hash"),
+  offer: text("offer"),
+  answer: text("answer"),
+  expiresAt: integer("expires_at").notNull(),
+}, table => [index("relay_pairs_expiry").on(table.expiresAt)]);
+
+export const relayPairAttempts = sqliteTable("relay_pair_attempts", {
+  bucket: text("bucket").primaryKey(),
+  attempts: integer("attempts").notNull(),
+  expiresAt: integer("expires_at").notNull(),
+}, table => [index("relay_pair_attempts_expiry").on(table.expiresAt)]);

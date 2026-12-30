@@ -43,6 +43,12 @@
 .entries { display: flex; gap: 10px; }
 .entries button { flex: 1; min-height: 47px; white-space: nowrap; }
 .gate .skip { border-color: #cbdbe5; margin-top: -4px; min-height: 45px; }
+.gate .capture {
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+  padding: 14px 0 2px; border-top: 1px solid var(--border); color: var(--blue);
+  font-weight: 600; font-size: .9rem; text-decoration: none;
+}
+.gate .capture:hover { text-decoration: underline; }
 .gate .back { background: transparent; border: none; align-self: flex-start; min-height: 30px; padding: 3px; color: var(--blue); }
 .dialog p.error { margin: 0; padding: 10px 14px; background: #fff3ec; color: #8c3824; font-size: .87rem; line-height: 1.5; text-align: left; overflow-wrap: anywhere; }
 .gate .error { border-radius: 9px; max-width: none; }

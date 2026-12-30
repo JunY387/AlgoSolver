@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { lazy, memo, Suspense, useState } from "react";
 import {
   AudioLines, BookOpen, ChevronRight, Lightbulb, LoaderCircle, Mic,
   Play, RefreshCw, ShieldCheck, Square, Trash2, Volume2,
@@ -8,11 +8,16 @@ import {
 import { Draft } from "./draft";
 import { ShareDisplay } from "./share-display";
 import Practice from "./practice";
+import { CameraControls, useCameraPair } from "./pair/controls";
 import type { useRelay, Turn } from "./use-relay";
 import styles from "./relay.module.css";
 import s from "./room.module.css";
 
+const Solver = memo(lazy(async () => ({ default: (await import("./solver/panel")).SolverPanel })));
+
 export default function RelayRoom({ relay }: { relay: ReturnType<typeof useRelay> }) {
+  const pair = useCameraPair();
+  const { active: solving, state: camera } = pair;
   const { phase, connection, turns, devices } = relay;
   const [practice, setPractice] = useState(false);
   const [chosen, setChosen] = useState("");
@@ -50,7 +55,7 @@ export default function RelayRoom({ relay }: { relay: ReturnType<typeof useRelay
 
   return (
     <main className={s.room}>
-      {local && <nav className={s.tabs} aria-label="练习方式">
+      {local && !solving && <nav className={s.tabs} aria-label="练习方式">
         <button type="button" aria-pressed={!practice} onClick={() => setPractice(false)}>
           <AudioLines size={17} />实时收音
         </button>
@@ -61,24 +66,34 @@ export default function RelayRoom({ relay }: { relay: ReturnType<typeof useRelay
           }}>
           <BookOpen size={17} />语音题库
         </button>
-        {busy ? <button disabled title="请先停止收音"><Volume2 size={17} />灵敏度测试</button>
+        {busy || camera.phase !== "idle" ? <button disabled title="请先停止收音并断开收录端"><Volume2 size={17} />灵敏度测试</button>
           : <a href="/relay/test"><Volume2 size={17} />灵敏度测试</a>}
       </nav>}
+      <div className={s.title} data-sticky={solving && camera.phase === "paired"}>
+        <h1>{solving ? "Algo Solver" : "Relay 展示端"}</h1>
+        {local && <span role="status" className={s.status} data-on={online} data-active={busy}>
+          {phase === "loading" ? <LoaderCircle className="spinner" size={16} /> : <i />}{status}
+          {solving && busy && <button type="button" disabled={phase === "stopping"} onClick={relay.stop}>
+            <Square size={12} fill="currentColor" />{demo ? "停止测试" : "停止收音"}
+          </button>}
+        </span>}
+        <CameraControls pair={pair} />
+      </div>
+      {pair.opened && <div hidden={!solving}>
+        <Suspense fallback={<p role="status">正在加载 Algo Solver…</p>}>
+          <Solver active={solving} paired={camera.phase === "paired"}
+            stream={solving && camera.phase === "paired" ? camera.stream : null} />
+        </Suspense>
+      </div>}
       {showPractice ? (
-        <section className={styles.main}>
+        <section hidden={solving} className={styles.main}>
           <h1>英语模拟面试</h1>
           <p>选择一个场景，听完英文提问后试着用英语回答，再听下一句。</p>
-          <Practice />
+          <Practice paused={solving} />
           <p className={styles.note}>仅供模拟练习。题库播放预录语音，不录制回答。</p>
         </section>
       ) : (
-        <>
-          <div className={s.title}>
-            <h1>Relay 展示端</h1>
-            <span role="status" className={s.status} data-on={online} data-active={busy}>
-              {phase === "loading" ? <LoaderCircle className="spinner" size={16} /> : <i />}{status}
-            </span>
-          </div>
+        <div hidden={solving}>
           <p className={s.intro}>将本机麦克风靠近另一台电脑的扬声器。对方正常外放即可，转写和参考回答会显示在这里。</p>
           <section className={s.settings} aria-label="收音设置">
             <div className={s.controls}>
@@ -169,10 +184,10 @@ export default function RelayRoom({ relay }: { relay: ReturnType<typeof useRelay
             </section>
           </div>
           <ShareDisplay relay={relay} selected={current?.id ?? null} status={status} />
-          <p className={s.privacy}><ShieldCheck size={16} />仅供模拟面试。收音前请征得参与者同意。音频、转写和回答仅在本机处理。
+          <p className={s.privacy}><ShieldCheck size={16} />仅供模拟面试。收音前请征得参与者同意。语音转写与口头问题的回答仅在本机处理。
             {relay.backend && <span>Whisper · Qwen · {relay.backend}</span>}
           </p>
-        </>
+        </div>
       )}
     </main>
   );

@@ -12,7 +12,7 @@ import s from "./relay.module.css";
 
 export default function Workspace({ testing = false }: { testing?: boolean }) {
   const [active, setActive] = useState<Vault | null>(null);
-  const [dialog, setDialog] = useState(true);
+  const [dialog, setDialog] = useState<"entry" | "library" | false>("entry");
   const relay = useRelay(active?.data.profile);
   const busy = relay.phase !== "idle";
 
@@ -22,7 +22,7 @@ export default function Workspace({ testing = false }: { testing?: boolean }) {
       setDialog(false);
     }
     function restore(e: PageTransitionEvent) {
-      if (e.persisted) setDialog(true);
+      if (e.persisted) setDialog("entry");
     }
     window.addEventListener("pagehide", leave);
     window.addEventListener("pageshow", restore);
@@ -45,7 +45,7 @@ export default function Workspace({ testing = false }: { testing?: boolean }) {
           <div className={s.brand}><span><AudioLines size={25} aria-hidden="true" /></span>Relay</div>
           <div className={s.library}>
             <button type="button" disabled={busy} data-enabled={!!active}
-              title={busy ? "停止收音后可以编辑背景库" : "管理个人背景库"} onClick={() => setDialog(true)}>
+              title={busy ? "停止收音后可以编辑背景库" : "管理个人背景库"} onClick={() => setDialog("library")}>
               <BookUser size={17} />背景库{active && "已启用"}
             </button>
             {active && <button type="button" title="锁定背景库、结束收音并清空本轮记录" onClick={() => change(null)}>
@@ -57,7 +57,8 @@ export default function Workspace({ testing = false }: { testing?: boolean }) {
         </div>
       </header>
       {testing ? <AcousticTest relay={relay} /> : <RelayRoom relay={relay} />}
-      {dialog && <BackgroundDialog current={active} onChange={change} onCancel={() => setDialog(false)} />}
+      {dialog && <BackgroundDialog current={active} showCapture={!testing && dialog === "entry"}
+        onChange={change} onCancel={() => setDialog(false)} />}
     </div>
   );
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import { ArrowLeft, ArrowRight, Lightbulb, RotateCcw } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import styles from "./relay.module.css";
 
 // Prompts and WAVs from UTSGJohnsonSong/relay-mac-beta 0.6.7, Resources/Practice.html.
@@ -39,7 +39,11 @@ const scenes = [
   },
 ] as const;
 
-export default function Practice() {
+export default function Practice({ paused = false }: { paused?: boolean }) {
+  const player = useRef<HTMLAudioElement>(null);
+  useEffect(() => {
+    if (paused) player.current?.pause();
+  }, [paused]);
   const [scene, setScene] = useState(0);
   const [index, setIndex] = useState(0);
   const { name, lines } = scenes[scene];
@@ -67,7 +71,7 @@ export default function Practice() {
           </div>
         </div>
         <h2 lang="en" aria-live="polite">{question}</h2>
-        <audio src={audio} controls preload="metadata" aria-label="播放本句英文语音" />
+        <audio ref={player} src={audio} controls preload="metadata" aria-label="播放本句英文语音" />
         <p className={styles.hint}><Lightbulb size={19} aria-hidden="true" />{hint}</p>
         <footer className={styles.actions}>
           <button type="button" disabled={index === 0} onClick={() => setIndex(index - 1)}>
