@@ -26,14 +26,17 @@
 .archive-entry small, .archive-meta { color: var(--muted); font-size: .83rem; }
 .archive-entry svg { flex: none; color: var(--muted); }
 .archive-meta { margin: 0 0 6px; }
-.archive-detail-actions { justify-content: space-between; margin-bottom: 15px; }
+.archive-detail-actions { flex-wrap: wrap; justify-content: flex-end; margin-bottom: 15px; }
+.archive-detail-actions > :first-child { margin-right: auto; }
+.archive-detail > .button { margin-top: 12px; }
+.archive-reading { margin-top: 14px; }
 .archive-detail > h2 { font-size: 1.35rem; margin: 0; overflow-wrap: anywhere; }
-.archive-detail section { margin-top: 18px; }
-.archive-detail h3 { margin: 0 0 5px; font-size: 1rem; }
-.archive-detail section p { margin: 0; }
-.archive-detail section > .button { margin-top: 12px; }
-.archive-detail .code-block { margin-top: 6px; }
-.archive-detail .code-block pre { max-height: none; }
+.archive-detail > section { margin-top: 18px; }
+.archive-detail > section h3 { margin: 0 0 5px; font-size: 1rem; }
+.archive-detail > section p { margin: 0; }
+.archive-detail > section > .button { margin-top: 12px; }
+.archive-detail > section .code-block { margin-top: 6px; }
+.archive-detail > section .code-block pre { max-height: none; }
 .archive-options { list-style: none; padding: 0; }
 .archive-options li { white-space: pre-wrap; overflow-wrap: anywhere; }
 .archive-photo { margin-block-start: 9px; }

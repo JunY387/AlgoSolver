@@ -153,8 +153,13 @@ export function GET(request: Request) {
     const content = stored && "snapshot" in stored ? stored : { snapshot: stored };
     // A viewer command and the pairing handshake can change without a writer revision.
     const command = content.captureRequest;
+    // A camera click must not photograph a different page after a disconnect.
+    if (command?.issuedAt) {
+      if (Date.now() - command.issuedAt > 8_000) command.expired = true;
+      delete command.issuedAt;
+    }
     const tag = '"' + [room.revision, room.viewerHash ? 1 : 0, content.resumeRequest,
-      command?.id, command?.action, command?.scanId].join(":") + '"';
+      command?.id, command?.action, command?.scanId, command?.expired].join(":") + '"';
     const pollHeaders = { ...headers, ETag: tag };
     if (request.headers.get("if-none-match") === tag) return new Response(null, { status: 304, headers: pollHeaders });
     return Response.json({ paired: !!room.viewerHash, revision: room.revision, ...content, serverNow: Date.now() }, { headers: pollHeaders });
@@ -178,7 +183,11 @@ export function PUT(request: Request) {
     const scanId = scanStatus?.captureControl?.scanId ?? null;
     // Retain an unconsumed viewer action only while its phase is still current.
     const retainedPhaseAction = holdId ? sql<string>`CASE WHEN json_extract(${displaySessions.snapshot}, '$.resumeRequest') = ${holdId}
-      THEN json_set(${payload}, '$.resumeRequest', ${holdId}) ELSE ${payload} END`
+      THEN json_set(${payload}, '$.resumeRequest', ${holdId})
+      WHEN json_extract(${displaySessions.snapshot}, '$.captureRequest.action') = 'append_code'
+        AND json_extract(${displaySessions.snapshot}, '$.captureRequest.id') = ${holdId}
+      THEN json_set(${payload}, '$.captureRequest', json_extract(${displaySessions.snapshot}, '$.captureRequest'))
+      ELSE ${payload} END`
       : captureId ? sql<string>`CASE WHEN json_extract(${displaySessions.snapshot}, '$.captureRequest.id') = ${captureId}
         AND (json_extract(${displaySessions.snapshot}, '$.captureRequest.scanId') IS NULL
           OR json_extract(${displaySessions.snapshot}, '$.captureRequest.scanId') = ${scanId})
@@ -208,24 +217,43 @@ export function PATCH(request: Request) {
     if (!parsed.success) return error("无法识别这项扫描操作。", 400);
     const command = parsed.data;
     const pendingAction = sql<string>`json_extract(${displaySessions.snapshot}, '$.captureRequest.action')`;
-    const scanIdMatch = "scanId" in command
-      ? sql`json_extract(${displaySessions.snapshot}, '$.scanStatus.captureControl.scanId') = ${command.scanId}`
-      : sql`coalesce(json_extract(${displaySessions.snapshot}, '$.scanStatus.captureControl.canAdvance'), 1) = 1`;
+    const control = sql`json_extract(${displaySessions.snapshot}, '$.scanStatus.captureControl')`;
+    const sameTarget = sql`json_extract(${control}, '$.target') =
+      ${command.action === "finish_statement" || command.action === "scan_statement" ? "statement" : "editor"}`;
+    const enabled = sql`coalesce(json_extract(${control}, '$.canAdvance'), 1) = 1`;
+    const validAction = "scanId" in command
+      ? sql`json_extract(${control}, '$.scanId') = ${command.scanId}
+        AND (json_type(${control}, '$.autoContinue') IS NOT NULL OR ${command.action === "scan_statement" || command.action === "scan_editor" ? sameTarget : sql`0`})
+        AND ${command.action === "scan_editor" || command.action === "toggle_auto"
+          ? sql`coalesce(json_extract(${control}, '$.imagesOnly'), 0) = 0` : sql`1`}
+        AND ${command.action === "scan_statement" ? sql`coalesce(json_extract(${control}, '$.readingCode'), 0) = 0`
+          : command.action === "solve_current" ? enabled
+          : command.action === "undo_frame" ? sql`json_extract(${control}, '$.canUndo') = 1`
+          : command.action === "scan_editor" ? sql`coalesce(json_extract(${displaySessions.snapshot}, '$.snapshot.kind'), 'algorithm') = 'algorithm'`
+          : sql`1`}`
+      : sql`${sameTarget} AND ${enabled}`;
     const match = command.action === "resume"
       ? sql`json_extract(${displaySessions.snapshot}, '$.scanStatus.hold.id') = ${command.holdId}
         AND (${pendingAction} IS NULL OR ${pendingAction} <> 'next_question')`
+      : command.action === "append_code"
+      ? sql`json_extract(${displaySessions.snapshot}, '$.scanStatus.hold.id') = ${command.id}
+        AND json_extract(${displaySessions.snapshot}, '$.snapshot.readingCode') = 1
+        AND json_extract(${displaySessions.snapshot}, '$.snapshot.phase') = 'solved'
+        AND json_extract(${displaySessions.snapshot}, '$.resumeRequest') IS NULL
+        AND (${pendingAction} IS NULL OR ${pendingAction} = 'append_code')`
       : command.action === "next_question"
       ? sql`json_extract(${displaySessions.snapshot}, '$.scanStatus.nextQuestionId') = ${command.id}
         AND json_extract(${displaySessions.snapshot}, '$.snapshot.historyId') = ${command.id}`
       : sql`json_extract(${displaySessions.snapshot}, '$.scanStatus.captureControl.id') = ${command.id}
-        AND json_extract(${displaySessions.snapshot}, '$.scanStatus.captureControl.target')
-          = ${command.action === "finish_statement" || command.action === "scan_statement" ? "statement" : "editor"}
-        AND ${scanIdMatch} AND (${pendingAction} IS NULL OR ${pendingAction} = ${command.action})`;
+        AND ${validAction} AND (${pendingAction} IS NULL OR ${pendingAction} = ${command.action})`;
+    const stamped = "scanId" in command ? { ...command, issuedAt: Date.now() } : command;
     const next = command.action === "resume"
       ? sql<string>`json_set(${displaySessions.snapshot}, '$.resumeRequest', ${command.holdId})`
       : command.action === "next_question"
       ? sql<string>`json_set(json_remove(${displaySessions.snapshot}, '$.resumeRequest'), '$.captureRequest', json(${JSON.stringify(command)}))`
-      : sql<string>`json_set(${displaySessions.snapshot}, '$.captureRequest', json(${JSON.stringify(command)}))`;
+      : sql<string>`CASE WHEN ${pendingAction} IS NULL
+        THEN json_set(${displaySessions.snapshot}, '$.captureRequest', json(${JSON.stringify(stamped)}))
+        ELSE ${displaySessions.snapshot} END`;
     const [updated] = await getDb().update(displaySessions).set({ snapshot: next }).where(and(
       eq(displaySessions.viewerHash, hash), gt(displaySessions.expiresAt, Date.now()), match,
     )).returning({ revision: displaySessions.revision });

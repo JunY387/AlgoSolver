@@ -1,0 +1,44 @@
+.display-view:has(.display-join) {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.display-join form { grid-template-columns: minmax(0, 1fr); }
+.display-join input { min-width: 0; }
+
+.pairing-keypad {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.display-join .pairing-keypad .button {
+  margin: 0;
+  padding: 5px;
+  touch-action: manipulation;
+}
+
+.pairing-keypad .button.secondary {
+  font-size: 1.125rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.pairing-keypad .button:not(:disabled):active { border-color: var(--green); }
+
+@media (max-height: 600px) {
+  .display-shell .display-view > .display-join { margin-block-start: 0; padding-block: 12px; }
+  .display-join .panel-head { margin-bottom: 0; }
+  .display-join > p { margin-block: 4px 8px; }
+  .display-join form, .pairing-keypad { gap: 6px; }
+  .display-join .pairing-keypad .button { min-height: 40px; padding-block: 2px; }
+}
+
+@media (max-height: 540px) and (min-width: 560px) {
+  .display-view > .display-join { max-width: 660px; }
+  .display-join form {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    column-gap: 18px;
+    align-items: center;
+  }
+  .pairing-keypad { grid-column: 2; grid-row: 1 / span 3; }
+}

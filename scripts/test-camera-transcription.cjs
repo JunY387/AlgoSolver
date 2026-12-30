@@ -5,6 +5,8 @@ const { createRequire } = require("node:module");
 const { dirname, resolve } = require("node:path");
 const test = require("node:test");
 const ts = require("typescript");
+const { createElement } = require("react");
+const { renderToStaticMarkup } = require("react-dom/server");
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 // Run the real route modules without starting the app or a Workers runtime.
@@ -68,11 +70,15 @@ async function scan(part, reports) {
       assert.equal(init.headers.Authorization, "Bearer " + key);
       assert.equal(body.store, false);
       assert.equal(body.model, "gpt-4.1-mini");
+      if (part === "editor&mode=read") {
+        assert.match(body.instructions, /屏幕共享、只读源码/);
+        assert.doesNotMatch(body.instructions, /忽略预览、控制台、普通代码块/);
+      }
       assert.deepEqual(body.input, [{ role: "user", content: [
         { type: "input_text", text: "请识别这张题目照片。" },
         { type: "input_image", image_url: "data:image/png;base64," + png, detail: "high" },
       ] }]);
-      assert.equal(body.text.format.name, part.includes("-review") ? "conflict_strips" : part === "editor" ? "editor_page_transcript" : "literal_question_page");
+      assert.equal(body.text.format.name, part.includes("-review") ? "conflict_strips" : part.startsWith("editor") ? "editor_page_transcript" : "literal_question_page");
     }
     return { status: response.status, body: await response.json() };
   } finally {
@@ -146,8 +152,6 @@ test("separate photographs match equivalent full IDs but retain the title and na
 });
 
 test("indent guides preserve source text and use four-column tab stops", () => {
-  const { createElement } = require("react");
-  const { renderToStaticMarkup } = require("react-dom/server");
   const GuidedCode = appModule("guided-code.tsx").default;
   const text = "def f():\r\n    if x:\r\n  \t    for v in xs:\r\n\t\t\tuse(v)\r\n  # partial\r\n";
   const markup = renderToStaticMarkup(createElement(GuidedCode, { text }));
@@ -161,6 +165,7 @@ test("both solve routes prefer three levels and serve deeper solutions with an a
   const question = { title: "首个正数", number: "", statement: "返回第一个正数，若无则返回零。", kind: "algorithm",
     template: "def first(xs):\n    pass", editor: { mode: "function", coverage: "complete" }, options: [], summary: "" };
   const report = { ...question, status: "solved", selectedOptions: [], editorMode: "function", editorCoverage: "complete",
+    editorRows: [row(1, "def first(xs):", 100), row(2, "    pass", 124)], editorFirstLine: 1, editorLastLine: 2, editorAtEnd: true,
     summary: "查找正数。", approach: "从左到右遍历。", complexity: "O(n)", message: "" };
   for (const photo of [false, true]) {
     await t.test(photo ? "photo" : "recognized", async t => {
@@ -173,6 +178,8 @@ test("both solve routes prefer three levels and serve deeper solutions with an a
         assert.equal(format.strict, true);
         assert.deepEqual(format.schema.properties.code, { type: "string" });
         assert.match(call.instructions, /优先采用不超过 3 层/);
+        assert.match(call.instructions, /根据这版实际实现用第一人称/);
+        assert.match(call.instructions, /不在 code 里添加讲解或复杂度/);
         return modelResponse({ ...report, code: deep });
       });
       const form = new FormData();
@@ -187,6 +194,8 @@ test("both solve routes prefer three levels and serve deeper solutions with an a
       assert.equal(result.status, "solved");
       assert.match(result.message, /第 5 行达到 4 层/);
       assert.equal(result.code, deep);
+      assert.equal(result.approach, report.approach);
+      assert.equal(result.complexity, report.complexity);
       assert.equal(calls.length, 1);
     });
   }
@@ -218,8 +227,6 @@ test("indentation notices ignore literal contents and comments, and identify the
 });
 
 test("display shows the depth note and the complete copyable answer together", () => {
-  const { createElement } = require("react");
-  const { renderToStaticMarkup } = require("react-dom/server");
   const CapturePanes = appModule("capture-panes.tsx").default;
   const answer = "def f(xs):\n    for x in xs:\n        if x:\n            if x.valid:\n                return x";
   const render = props => renderToStaticMarkup(createElement(CapturePanes, props));
@@ -231,9 +238,25 @@ test("display shows the depth note and the complete copyable answer together", (
   assert.doesNotMatch(render({ answer: "A", choice: true }), /缩进提示/);
 });
 
+test("spoken explanation is opt-in and never changes the rendered or copied source", () => {
+  const CapturePanes = appModule("capture-panes.tsx").default;
+  const AnswerPanel = appModule("display/answer-panel.tsx").default;
+  const code = "def f(xs):\n    return len(xs)";
+  const analysis = { title: "长度", approach: "我直接读取数组长度。", complexity: "用时 O(1)，额外空间 O(1)。" };
+  const render = props => renderToStaticMarkup(createElement(CapturePanes, { stage: "solved", answer: code, ...props }));
+  for (const html of [render({ analysis, onCopy() {} }),
+    renderToStaticMarkup(createElement(AnswerPanel, { code, analysis, onCopy() {}, onReadLine() {} }))]) {
+    assert.match(html, /打开分析/);
+    assert.match(html, /复制代码/);
+    assert.doesNotMatch(html, /我直接读取|额外空间|返回代码|<dialog/);
+    assert.equal(html.match(/<code[^>]*>([\s\S]*?)<\/code>/)[1].replace(/<[^>]+>/g, ""), code);
+  }
+  assert.doesNotMatch(render({ analysis: { approach: "  " } }), /打开分析/);
+  assert.doesNotMatch(render({ choice: true, answer: "A", analysis }), /打开分析/);
+  assert.doesNotMatch(render({ stage: "solving", analysis }), /打开分析/);
+});
+
 test("the two answer pages preserve physical lines and Python colors through the page break", () => {
-  const { createElement } = require("react");
-  const { renderToStaticMarkup } = require("react-dom/server");
   const CapturePanes = appModule("capture-panes.tsx").default;
   const { highlightPythonLines } = appModule("python-highlighting.ts");
   const source = 'def locate(x):\r\n\tpos = bisect.bisect_left(values, x)\r\n\tnote = """start\r\n# still a string\r\nend"""\r\n\treturn 1  # done';
@@ -326,6 +349,39 @@ test("scanned overlap, OCR rewrapping, and repeated sample rows preserve the ful
   }
 });
 
+test("reading a reconstructed snippet exposes inferred lines, original pages and a separate copy action", () => {
+  const ReadCodeResult = appModule("read-code-result.tsx").default;
+  const html = renderToStaticMarkup(createElement(ReadCodeResult, {
+    code: "if n < 0:\n    return 0", firstLine: 1,
+    analysis: { title: "判断负数", approach: "第 2 行提前返回。", stitched: true, inferredLines: [2], frameCount: 2,
+      assumptions: "根据调用方推测。", readFrames: [{lines:["if n < 0:"]}, {lines:["print(result)"]}] },
+  }));
+  assert.match(html, /查看拼接稿/);
+  assert.match(html, /查看原屏/);
+  assert.match(html, /根据调用方推测/);
+  assert.match(html, /data-line="2" data-inferred="true"/);
+  assert.doesNotMatch(html, /复制原代码|查看原代码/);
+});
+
+test("read mode accepts a numbered shared source excerpt and shows its original range and analysis", async () => {
+  const rows = [row(37, "const first = (xs) => {", 100), row(38, "  return xs[0];", 124), row(39, "};", 148)];
+  const { body } = await scan("editor&mode=read", [editorReport(rows)]);
+  assert.equal(body.firstLine, 37);
+  assert.deepEqual(body.rows, rows);
+  const CapturePanes = appModule("capture-panes.tsx").default;
+  const render = props => renderToStaticMarkup(createElement(CapturePanes, { readingCode: true, firstLine: 37, ...props }));
+  const preview = render({rows: body.rows});
+  assert.match(preview, /第 37–39 行/);
+  assert.doesNotMatch(preview, /待补拍|等待收录题面|解题/);
+  const analysis = {title:"取首元素", summary:"按下标访问", approach:"第 38 行返回首元素。", complexity:"O(1)"};
+  const html = render({analysis, answer: rows.map(item => item.text).join("\n")});
+  assert.match(html, /查看原代码/);
+  assert.match(html, /查看原代码第 38 行/);
+  assert.match(html, /按下标访问/);
+  assert.match(html, /代码逻辑/);
+  assert.doesNotMatch(html, /Python|打开分析|解题思路/);
+});
+
 const { statementConflicts, applyStatementChoices, editorConflicts, chooseConflicts } = appModule("capture-conflicts.ts");
 
 test("only conflicting sentences and sample positions need review, with repeated data preserved", async () => {
@@ -384,6 +440,56 @@ function editorReport(editorRows, overrides = {}) {
     editorAtEnd: false, editorRows, ...overrides,
   };
 }
+
+test("editor capture tracks a cropped last numbered line and rejects missing printed bounds", async () => {
+  const rows = [row(1, "def f():", 100), row(2, "    pass", 120)];
+  const clipped = (await scan("editor", [editorReport(rows, { editorLastLine: 3, editorAtEnd: true })])).body;
+  assert.equal(clipped.lastLine, 3);
+  const glare = (await scan("editor", [editorReport(rows, {
+    status: "unreadable", editorRows: [], editorFirstLine: 3, editorLastLine: 7,
+  })])).body;
+  assert.deepEqual([glare.firstLine, glare.lastLine, glare.rows], [3, 7, []]);
+  assert.equal(clipped.atEnd, false);
+  assert.equal(editorCoverage(collectEditorPage(startEditorCollection(), clipped), true), "partial");
+  const invalid = (await scan("editor", [editorReport(rows, { editorFirstLine: 0, editorLastLine: 0 })])).body;
+  assert.equal(invalid.status, "unreadable");
+  assert.deepEqual(invalid.rows, []);
+});
+
+test("photo solve cannot bypass printed numbers and aligned rows; a statement alone can solve", async t => {
+  let editor = {};
+  const code = "def size(xs):\n    return len(xs)";
+  t.mock.method(globalThis, "fetch", async () => modelResponse({
+    status: "solved", kind: "algorithm", options: [], selectedOptions: [], title: "Length",
+    statement: "Return the length.", summary: "求长度。", approach: "读取长度。", complexity: "O(1)", message: "",
+    code, template: "def size(xs):\n    pass", editorMode: "function", editorCoverage: "complete",
+    editorFirstLine: 1, editorLastLine: 2, editorAtEnd: true, editorRows: [], ...editor,
+  }));
+  const submit = async () => {
+    const body = new FormData();
+    body.set("photo", new Blob([Buffer.from(png, "base64")], { type: "image/png" }), "frame.png");
+    const response = await solvePhoto(new Request(site + "/api/solve", {
+      method: "POST", headers: { "x-openai-key": key }, body,
+    }));
+    return response.json();
+  };
+  assert.equal((await submit()).status, "unreadable");
+  editor = { editorRows: [row(1, "def size(xs):", 100), row(2, "    pass", 120, 210)] };
+  assert.equal((await submit()).status, "unreadable");
+  editor = { template: "", editorMode: "unknown", editorCoverage: "not_visible",
+    editorFirstLine: 0, editorLastLine: 0, editorAtEnd: false };
+  assert.equal((await submit()).status, "solved");
+});
+
+test("partial editor input cannot be forced through recognized solve", async t => {
+  t.mock.method(globalThis, "fetch", async () => { throw new Error("must not reach the solver"); });
+  const response = await solve(new Request(site + "/api/solve-recognized", {
+    method: "POST", headers: { "content-type": "application/json", "x-openai-key": key },
+    body: JSON.stringify({ title: "Input", kind: "algorithm", options: [], summary: "", statement: "Read standard input.",
+      editor: { mode: "acm", coverage: "partial" }, template: "import sys", allowPartial: true }),
+  }));
+  assert.equal((await response.json()).status, "unreadable");
+});
 
 test("editor uses the printed line numbers and reviews only changed rows", async () => {
   const reader = page => scan("editor", [editorReport(page)]);

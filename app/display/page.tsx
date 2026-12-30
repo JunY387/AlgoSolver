@@ -3,12 +3,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Monitor, ScanLine } from "lucide-react";
+import CaptureControls from "../capture-controls";
+import PairingKeypad from "./pairing-keypad";
 import CapturePanes from "../capture-panes";
 import HistoryDialog, { HistoryButton } from "../history-dialog";
 import { finalizeStatementTranscript, withoutEditorTemplate } from "../question-collection";
 import ScanProgress from "./scan-progress";
 import { DisplayConnectionError, observeViewerDisplay, requestDisplay } from "../display-connection";
-import type { CaptureRequest, DisplayScanStatus, DisplaySnapshot } from "../display-snapshot";
+import type { CaptureClick, CaptureRequest, DisplayScanStatus, DisplaySnapshot } from "../display-snapshot";
 
 const storageKey = "algorithm-display-pairing";
 
@@ -86,15 +88,20 @@ export default function DisplayPage() {
     }
   }
 
-  async function submitAction(intent: "capture" | "advance" | "next") {
+  async function submitAction(intent: "capture" | "advance" | "next" | "append" | CaptureClick) {
     if (!connected || (intent === "next" ? nextPending : actionPending)) return;
     const control = scanStatus?.captureControl;
     const hold = scanStatus?.hold;
     let body: CaptureRequest | { action: "resume"; holdId: string };
-    if (intent === "next" && nextId) {
+    if (intent === "append") {
+      if (!hold || !snapshot?.readingCode || snapshot.phase !== "solved") return;
+      body = { action: "append_code", id: hold.id };
+    } else if (intent === "next" && nextId) {
       body = { action: "next_question", id: nextId };
     } else if (intent === "next" && hold) {
       body = { action: "resume", holdId: hold.id };
+    } else if (intent !== "next" && intent !== "advance" && intent !== "capture" && control?.scanId) {
+      body = { action: intent, id: control.id, scanId: control.scanId };
     } else if (intent === "capture" && control?.scanId) {
       body = { action: control.target === "statement" ? "scan_statement" : "scan_editor", id: control.id, scanId: control.scanId };
     } else if (intent === "advance" && control && control.canAdvance !== false) {
@@ -125,11 +132,13 @@ export default function DisplayPage() {
     setError("");
   }
 
+  const capture = scanStatus?.captureControl;
+  const mouseControls = capture?.autoContinue !== undefined;
   const actionId = scanStatus?.captureControl?.id;
   const manualId = scanStatus?.captureControl?.scanId;
   const nextId = scanStatus?.nextQuestionId === snapshot?.historyId ? scanStatus?.nextQuestionId : undefined;
   const nextActionId = nextId ?? scanStatus?.hold?.id;
-  const currentAction = submittedAction && (submittedAction.id === actionId || submittedAction.id === manualId || submittedAction.id === nextActionId)
+  const currentAction = submittedAction && (submittedAction.id === actionId || submittedAction.id === manualId || submittedAction.id === nextActionId || submittedAction.id === scanStatus?.hold?.id)
     ? submittedAction : undefined;
   const actionPending = !!queuedAction || (!!currentAction && !currentAction.error);
   const nextPending = queuedAction === "next_question" || (!!currentAction && currentAction.id === nextActionId && !currentAction.error);
@@ -144,19 +153,21 @@ export default function DisplayPage() {
   const statement = useMemo(() => finalizeStatementTranscript(
     legacyTemplate ? withoutEditorTemplate(rawStatement, legacyTemplate) : rawStatement
   ), [rawStatement, legacyTemplate]);
-  const editorHasRows = !!(snapshot?.editorRows?.length || legacyCode?.trim());
+  const readingCode = !!(snapshot?.readingCode || capture?.readingCode || scanStatus?.readingCode);
+  const editorHasRows = !!(snapshot?.frameCount || snapshot?.sourceRows?.length || snapshot?.editorRows?.length || legacyCode?.trim());
   const failed = snapshot?.phase === "failed";
   const choice = !!snapshot && snapshot.kind !== "algorithm";
-  const actionLabel = scanStatus?.hold || scanStatus?.captureControl?.canAdvance === false ? undefined
+  const actionLabel = readingCode || scanStatus?.hold || scanStatus?.captureControl?.canAdvance === false ? undefined
     : failed && collectionTarget ? "重新解题"
     : collectionTarget === "statement" ? choice ? "开始解题" : "结束题面扫描"
     : collectionTarget === "editor" ? editorHasRows ? "开始解题" : "按题面解题" : undefined;
-  const manualLabel = !scanStatus?.hold && collectionTarget && (failed
+  const manualLabel = !readingCode && !scanStatus?.hold && collectionTarget && (failed
     ? collectionTarget === "editor" && snapshot?.kind === "algorithm" ? "补录编辑器" : undefined
     : collectionTarget === "statement" ? "手动扫描题面" : "手动扫描编辑器");
-  const actionNotice = connected && ((actionLabel && !actionId) || (manualLabel && !manualId))
-    ? scanStatus?.captureBlocked ? "请先在扫描端更新 API 密钥。" : "请刷新扫描端并重新配对，以启用顶部按钮。"
-    : undefined;
+  const legacyUnavailable = !mouseControls && ((actionLabel && !actionId) || (manualLabel && !manualId));
+  const actionNotice = actionPending && !currentAction?.error && !capture?.busy ? "操作已发送，等待扫描端响应…"
+    : scanStatus?.captureBlocked ? "请先在扫描端更新 API 密钥。"
+    : connected && legacyUnavailable ? "请刷新扫描端并重新配对，以启用顶部按钮。" : undefined;
   const codeAnswer = snapshot?.code;
   const answerError = snapshot?.phase === "failed" ? snapshot.error || phaseLabel.failed : undefined;
 
@@ -174,27 +185,32 @@ export default function DisplayPage() {
     <div className="display-shell">
       <header className="topbar">
         <div className="topbar-inner">
-          <a className="brand" href="/" aria-label="算法题助手首页">
+          <a className="brand" href="/algo-solver" aria-label="算法题助手首页">
             <span className="brand-icon"><ScanLine size={21} /></span><span>算法题助手</span>
           </a>
           <div className="display-toolbar-actions">
             <HistoryButton onClick={() => archiveDialog.current?.showModal()} />
             {token && <>
-              {manualLabel && (
+              {mouseControls && capture && <CaptureControls control={capture} choice={choice}
+                editorHasRows={editorHasRows} failed={failed} disabled={!connected || actionPending}
+                onClick={action => void submitAction(action)} />}
+              {!mouseControls && manualLabel && (
                 <button type="button" className="button secondary compact" onClick={() => void submitAction("capture")}
                   disabled={!connected || !manualId || actionPending} aria-busy={actionPending}>
                   {manualLabel}
                 </button>
               )}
-              {actionLabel && (
+              {!mouseControls && actionLabel && (
                 <button type="button" className="button primary compact" onClick={() => void submitAction("advance")}
                   disabled={!connected || !actionId || actionPending} aria-busy={actionPending}>
                   {actionLabel}
                 </button>
               )}
-              {nextActionId && (
-                <button type="button" className="button secondary compact" onClick={() => void submitAction("next")}
-                  disabled={!connected || nextPending} aria-busy={nextPending}>下一题</button>
+              {snapshot?.readingCode && scanStatus?.hold && <button type="button" className="button primary compact"
+                onClick={() => void submitAction("append")} disabled={!connected || actionPending}>继续加录</button>}
+              {(nextActionId || mouseControls) && (
+                <button type="button" className="button secondary compact switch-question" onClick={() => void submitAction("next")}
+                  disabled={!connected || !nextActionId || nextPending} aria-busy={nextPending}>下一题</button>
               )}
               <button type="button" className="button secondary compact" onClick={() => void leave()}>退出展示</button>
             </>}
@@ -211,6 +227,7 @@ export default function DisplayPage() {
               <input id="display-code" name="code" inputMode="numeric" autoComplete="off" value={code}
                 onChange={event => setCode(event.target.value.replace(/\D/g, "").slice(0, 6))}
                 pattern="[0-9]{6}" required />
+              <PairingKeypad code={code} onChange={setCode} disabled={busy} />
               <button type="submit" className="button primary" disabled={busy || code.length !== 6}>
                 {busy ? "正在连接…" : "连接扫描设备"}
               </button>
@@ -228,11 +245,13 @@ export default function DisplayPage() {
                 {actionNotice || (snapshot ? phaseLabel[snapshot.phase] : "等待开始扫描。")}
                 {answerError && <p role="alert">{answerError}</p>}
               </div>}
-            <CapturePanes key={JSON.stringify([snapshot?.kind, snapshot?.title])}
+            <CapturePanes key={snapshot?.historyId ?? snapshot?.title}
               stage={stage} title={snapshot?.title} statement={statement} statementPhoto={snapshot?.statementPhoto}
-              editorPhoto={snapshot?.editorPhoto} rows={snapshot?.editorRows} legacyCode={legacyCode}
+              readingCode={readingCode} firstLine={snapshot?.firstLine} frameCount={snapshot?.frameCount}
+              unnumbered={snapshot?.unnumbered} separatePages={snapshot?.separatePages}
+              editorPhoto={snapshot?.editorPhoto} rows={snapshot?.sourceRows ?? snapshot?.editorRows} legacyCode={legacyCode}
               collectingEditor={collectionTarget === "editor" && snapshot?.phase === "collecting"}
-              choice={choice}
+              choice={choice} analysis={snapshot ?? undefined}
               answer={snapshot?.phase === "solved" ? snapshot.kind === "algorithm" ? snapshot.code : snapshot.selectedOptions.join("、") : undefined}
               onCopy={() => void copyCode()} copyMessage={copyMessage} />
           </section>

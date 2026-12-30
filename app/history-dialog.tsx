@@ -3,16 +3,63 @@
 import { useRef, useState } from "react";
 import type { RefObject } from "react";
 import { ArrowLeft, ChevronRight, Download, History, LoaderCircle, X } from "lucide-react";
+import AnalysisButton from "./code-analysis";
 import GuidedCode from "./guided-code";
+import ReadCodeResult, { SourcePreview } from "./read-code-result";
 import { useScanHistory } from "./scan-history";
 import type { HistoryRecord } from "./scan-history";
 import "./history-dialog.css";
 
 const statusLabels = { collecting: "已收录题面", solving: "等待答案", failed: "未解答", solved: "已解答" };
+const readingLabels = { collecting: "已收录代码", solving: "正在解析", failed: "解析未完成", solved: "已解析" };
 const dateFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" });
 
 function recordTitle(record: HistoryRecord) {
-  return record.title || record.number || "未命名题目";
+  return record.title || (record.readingCode ? "代码阅读" : record.number || "未命名题目");
+}
+
+function recordStatus(record: HistoryRecord) {
+  if (!record.readingCode) return statusLabels[record.phase];
+  const source = record.stitched ? "AI 拼接稿" : record.unnumbered ? "收录序号" : "";
+  return ["看题", source, record.frameCount ? `${record.frameCount} 屏` : "", readingLabels[record.phase]]
+    .filter(Boolean).join(" · ");
+}
+
+function ArchivePhoto({ detail }: { detail: HistoryRecord }) {
+  if (!detail.statementPhoto) return null;
+  const label = detail.readingCode ? "代码原图" : "题面原图";
+  return <details className="archive-photo"><summary>查看{label}</summary>
+    {/* eslint-disable-next-line @next/next/no-img-element -- Local data URL stored with the scan, with no remote loader. */}
+    <img src={detail.statementPhoto} alt={"扫描时的" + label} loading="lazy" />
+  </details>;
+}
+
+function ReadingDetail({ detail }: { detail: HistoryRecord }) {
+  return <div className="archive-reading">
+    {detail.code ? <ReadCodeResult code={detail.code} firstLine={detail.stitched ? 1 : detail.firstLine} analysis={detail} />
+      : detail.sourceRows?.length || detail.readFrames?.length || detail.frameCount
+      ? <SourcePreview rows={detail.sourceRows ?? []} firstLine={detail.firstLine} unnumbered={detail.unnumbered}
+          readFrames={detail.readFrames} frameCount={detail.frameCount} />
+      : <p>暂无已收录的代码。</p>}
+    {!detail.readFrames?.length && !detail.stitched && <ArchivePhoto detail={detail} />}
+  </div>;
+}
+
+function ProblemDetail({ detail }: { detail: HistoryRecord }) {
+  return <>
+    <section><h3>原题</h3>
+      {detail.statement && <p className="preserve-lines">{detail.statement}</p>}
+      {!detail.statement && !detail.statementPhoto && <p>{detail.summary || "未收录题面文字。"}</p>}
+      {!!detail.options?.length && <ul className="archive-options">{detail.options.map(option =>
+        <li key={option.label}><strong>{option.label}.</strong> {option.text}</li>)}</ul>}
+      <ArchivePhoto detail={detail} />
+    </section>
+    <section>
+      {detail.code ? <><h3>Python 代码</h3><div className="code-block"><pre tabIndex={0}><GuidedCode text={detail.code} highlight /></pre></div></>
+        : <><h3>答案</h3><p>{detail.selectedOptions?.length ? detail.selectedOptions.join("、") : "尚未生成答案。"}</p></>}
+      {detail.phase === "solved" && detail.code && <AnalysisButton analysis={detail} />}
+    </section>
+  </>;
 }
 
 export function HistoryButton({ onClick }: { onClick: () => void }) {
@@ -29,21 +76,22 @@ type HistoryDialogProps = {
 export default function HistoryDialog({ dialogRef, onReviewAnswer }: HistoryDialogProps) {
   const { records, loading, error } = useScanHistory();
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [exporting, setExporting] = useState<"all" | "one" | null>(null);
+  const [exporting, setExporting] = useState<"all" | "one" | "markdown" | null>(null);
   const [exportError, setExportError] = useState("");
   const entryButtons = useRef(new Map<string, HTMLButtonElement>());
   const backButton = useRef<HTMLButtonElement>(null);
   const detail = records.find(record => record.id === selectedId);
 
-  async function download(one?: HistoryRecord) {
+  async function download(one?: HistoryRecord, format: "pdf" | "markdown" = "pdf") {
     if (exporting || !records.length) return;
-    setExporting(one ? "one" : "all");
+    setExporting(format === "markdown" ? "markdown" : one ? "one" : "all");
     setExportError("");
     try {
-      const { downloadHistoryPdf } = await import("./session-pdf");
-      await downloadHistoryPdf(one ? [one] : records);
+      const { downloadHistoryPdf, downloadReadCodeMarkdown } = await import("./session-pdf");
+      if (format === "markdown" && one) downloadReadCodeMarkdown(one);
+      else await downloadHistoryPdf(one ? [one] : records);
     } catch (failure) {
-      setExportError(failure instanceof Error ? failure.message : "生成 PDF 失败，请重试。");
+      setExportError(failure instanceof Error ? failure.message : "导出失败，请重试。");
     } finally {
       setExporting(null);
     }
@@ -80,36 +128,32 @@ export default function HistoryDialog({ dialogRef, onReviewAnswer }: HistoryDial
           <button type="button" className="button secondary compact" ref={backButton} aria-label="返回历史列表" onClick={showList}>
             <ArrowLeft size={16} />返回列表
           </button>
+          {detail.readingCode && (detail.code || !!detail.sourceRows?.length) && <button type="button"
+            className="button secondary compact" disabled={!!exporting} onClick={() => void download(detail, "markdown")}>
+            {exporting === "markdown" ? <LoaderCircle className="spinner" size={16} /> : <Download size={16} />}
+            下载 Markdown
+          </button>}
           <button type="button" className="button secondary compact" disabled={!!exporting} onClick={() => void download(detail)}>
             {exporting === "one" ? <LoaderCircle className="spinner" size={16} /> : <Download size={16} />}
-            {exporting === "one" ? "正在生成 PDF" : "下载本题 PDF"}
+            {exporting === "one" ? "正在生成 PDF" : detail.readingCode ? "下载 PDF" : "下载本题 PDF"}
           </button>
         </div>
-        <h2>{recordTitle(detail)}</h2>
-        <p className="archive-meta"><time dateTime={new Date(detail.savedAt).toISOString()}>{dateFormat.format(detail.savedAt)}</time> · {statusLabels[detail.phase]}</p>
-        <section><h3>原题</h3>
-          {detail.statement && <p className="preserve-lines">{detail.statement}</p>}
-          {!detail.statement && !detail.statementPhoto && <p>{detail.summary || "未收录题面文字。"}</p>}
-          {!!detail.options?.length && <ul className="archive-options">{detail.options.map(option =>
-            <li key={option.label}><strong>{option.label}.</strong> {option.text}</li>)}</ul>}
-          {detail.statementPhoto && <details className="archive-photo"><summary>查看题面原图</summary>
-            <img src={detail.statementPhoto} alt="扫描时的题面原图" loading="lazy" /></details>}
-        </section>
-        <section>
-          {detail.code ? <><h3>Python 代码</h3><div className="code-block"><pre tabIndex={0}><GuidedCode text={detail.code} highlight /></pre></div></>
-            : <><h3>答案</h3><p>{detail.selectedOptions?.length ? detail.selectedOptions.join("、") : "尚未生成答案。"}</p></>}
-          {onReviewAnswer && detail.phase === "solved" && <button className="button secondary compact" type="button"
-            onClick={() => { dialogRef.current?.close(); onReviewAnswer(detail); }}>进入解题界面</button>}
-        </section>
+        {!(detail.readingCode && detail.code && detail.title) && <h2>{recordTitle(detail)}</h2>}
+        <p className="archive-meta"><time dateTime={new Date(detail.savedAt).toISOString()}>{dateFormat.format(detail.savedAt)}</time> · {recordStatus(detail)}</p>
+        {detail.readingCode ? <ReadingDetail detail={detail} /> : <ProblemDetail detail={detail} />}
+        {onReviewAnswer && detail.phase === "solved" && <button className="button secondary compact" type="button"
+          onClick={() => { dialogRef.current?.close(); onReviewAnswer(detail); }}>
+          {detail.readingCode ? "进入看题界面" : "进入解题界面"}
+        </button>}
       </div> : <div className="archive-list">
         {loading && !records.length ? <p role="status">正在读取历史记录…</p> : !records.length ?
           <p>暂无扫描记录。</p> :
-          <><p className="archive-meta" role="status">{loading ? "正在同步历史记录…" : `共 ${records.length} 道题`}</p>
+          <><p className="archive-meta" role="status">{loading ? "正在同步历史记录…" : `共 ${records.length} 条记录`}</p>
             <ul>{records.map(record => <li key={record.id}>
               <button type="button" className="archive-entry" ref={button => {
                 if (button) entryButtons.current.set(record.id, button); else entryButtons.current.delete(record.id);
               }} onClick={() => openRecord(record)}>
-                <span><strong>{recordTitle(record)}</strong><small><time dateTime={new Date(record.savedAt).toISOString()}>{dateFormat.format(record.savedAt)}</time> · {statusLabels[record.phase]}</small></span>
+                <span><strong>{recordTitle(record)}</strong><small><time dateTime={new Date(record.savedAt).toISOString()}>{dateFormat.format(record.savedAt)}</time> · {recordStatus(record)}</small></span>
                 <ChevronRight size={18} aria-hidden="true" />
               </button>
             </li>)}</ul></>}

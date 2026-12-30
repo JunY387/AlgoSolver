@@ -10,6 +10,8 @@ export type HistoryRecord = SessionPdfProblem & {
   savedAt: number;
   phase: ScanEntry["phase"];
   statementPhoto?: string;
+  // Local captures are available for comparison, never copied from a paired display.
+  readFrames?: { lines?: string[]; numbers?: number[]; image?: string }[];
 };
 
 type Stored = HistoryRecord & { version: number; fromScanner: boolean };
@@ -94,6 +96,8 @@ async function save(record: Stored) {
 
 function fromAnswer(answer: Answer, id: string, savedAt: number, statementPhoto?: string): HistoryRecord {
   return { id, savedAt, phase: answer.status === "solved" ? "solved" : "failed", number: "", title: answer.title, kind: answer.kind ?? "algorithm",
+    readingCode: answer.readingCode, unnumbered: answer.unnumbered, firstLine: answer.stitched ? 1 : answer.firstLine,
+    stitched: answer.stitched, inferredLines: answer.inferredLines, assumptions: answer.assumptions, frameCount: answer.frameCount,
     statement: answer.statement, statementPhoto, summary: answer.summary, approach: answer.approach,
     complexity: answer.complexity, code: answer.code, options: answer.options, selectedOptions: answer.selectedOptions,
     editor: answer.editor };
@@ -177,9 +181,18 @@ export async function writeRoomCursor(room: string, revision: number) {
 
 export function historyFromEntry(entry: ScanEntry): HistoryRecord {
   const answer = entry.answer;
-  return { id: entry.historyId, savedAt: entry.savedAt, phase: entry.phase, number: entry.problem.number,
-    title: entry.problem.title, kind: entry.problem.kind, statement: entry.statementTranscript || entry.problem.statement,
-    statementPhoto: entry.statementPhoto, code: answer?.code ?? "", summary: answer?.summary ?? entry.problem.summary,
+  const readingCode = entry.readingCode ?? answer?.readingCode;
+  const sourceRows = readingCode && !answer?.code ? entry.editorCollection?.rows : undefined;
+  return { id: entry.historyId, savedAt: entry.savedAt, phase: readingCode && answer ? "solved" : entry.phase, number: entry.problem.number,
+    readingCode, firstLine: answer?.stitched ? 1 : answer?.firstLine ?? entry.firstLine ?? sourceRows?.[0]?.line, sourceRows,
+    unnumbered: answer?.unnumbered ?? entry.unnumbered,
+    stitched: answer?.stitched, inferredLines: answer?.inferredLines, assumptions: answer?.assumptions,
+    frameCount: entry.frameCount ?? entry.readFrames?.length ?? answer?.frameCount,
+    readFrames: entry.readFrames,
+    title: readingCode && answer?.title ? answer.title : entry.problem.title, kind: entry.problem.kind,
+    statement: entry.statementTranscript || entry.problem.statement,
+    statementPhoto: entry.statementPhoto, code: answer?.code ?? "",
+    summary: answer?.summary ?? (readingCode ? "" : entry.problem.summary),
     approach: answer?.approach ?? "", complexity: answer?.complexity ?? "", editor: answer?.editor,
     options: answer?.options ?? entry.problem.options, selectedOptions: answer?.selectedOptions ?? [] };
 }
@@ -194,9 +207,15 @@ export function savePhotoHistory(answer: Answer, id: string = crypto.randomUUID(
 }
 
 export async function saveDisplayHistory(snapshot: DisplaySnapshot, revision: number) {
-  if (!snapshot.historyId || (!snapshot.title && !snapshot.statement && !snapshot.code)) return;
+  const sourceRows = snapshot.readingCode && !snapshot.code ? snapshot.sourceRows ?? snapshot.editorRows : undefined;
+  if (!snapshot.historyId || (!snapshot.title && !snapshot.statement && !snapshot.code && !sourceRows?.length && !snapshot.frameCount)) return;
   const { title, kind, phase, statement, statementPhoto, options, selectedOptions, code, summary, approach, complexity, editor } = snapshot;
-  await saveScanHistory({ id: snapshot.historyId, savedAt: snapshot.savedAt ?? Date.now(), phase, number: snapshot.number ?? "",
-    title, kind, statement, statementPhoto, options, selectedOptions, code, summary, approach, complexity, editor },
+  await saveScanHistory({ id: snapshot.historyId, savedAt: snapshot.savedAt ?? Date.now(),
+    phase: snapshot.readingCode && code && approach ? "solved" : phase, number: snapshot.number ?? "",
+    readingCode: snapshot.readingCode, firstLine: snapshot.stitched ? 1 : snapshot.firstLine ?? sourceRows?.[0]?.line, sourceRows,
+    unnumbered: snapshot.unnumbered, stitched: snapshot.stitched, inferredLines: snapshot.inferredLines,
+    assumptions: snapshot.assumptions, frameCount: snapshot.frameCount,
+    title, kind, statement, statementPhoto, options, selectedOptions, code,
+    summary: snapshot.readingCode && !code ? "" : summary, approach, complexity, editor },
     snapshot.historyVersion ?? revision, false);
 }

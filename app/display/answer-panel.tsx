@@ -1,6 +1,7 @@
 "use client";
 
 import { Fragment, useLayoutEffect, useMemo, useRef, useState } from "react";
+import AnalysisButton, { type CodeAnalysis } from "../code-analysis";
 import { Copy } from "lucide-react";
 import { GuidedLineContent } from "../guided-code";
 import { highlightPythonLines } from "../python-highlighting";
@@ -9,6 +10,7 @@ import "./single-screen.css";
 
 type AnswerPanelProps = {
   code: string;
+  analysis?: CodeAnalysis;
   notice?: string;
   onCopy?: () => void;
   copyMessage?: string;
@@ -16,7 +18,7 @@ type AnswerPanelProps = {
   onReadLine?: (line: number) => void;
 };
 
-export default function AnswerPanel({ code, notice, onCopy, copyMessage, activeLine, onReadLine }: AnswerPanelProps) {
+export default function AnswerPanel({ code, analysis, notice, onCopy, copyMessage, activeLine, onReadLine }: AnswerPanelProps) {
   const frameRef = useRef<HTMLPreElement>(null);
   const lines = useMemo(() => highlightPythonLines(code), [code]);
   const advisory = useMemo(() => notice ?? pythonIndentNotice(code), [code, notice]);
@@ -82,7 +84,10 @@ export default function AnswerPanel({ code, notice, onCopy, copyMessage, activeL
     <section className="display-answer-area" data-code-theme="dark" aria-label="答案">
       <div className="answer-panel-heading">
         <h2>Python</h2>
-        {onCopy && <button type="button" onClick={onCopy}><Copy size={15} aria-hidden="true" />{copyMessage || "复制代码"}</button>}
+        <div className="answer-actions-inline">
+          {analysis && <AnalysisButton analysis={analysis} inline />}
+          {onCopy && <button type="button" onClick={onCopy}><Copy size={15} aria-hidden="true" />{copyMessage || "复制代码"}</button>}
+        </div>
       </div>
       {advisory && <p className="answer-panel-notice" role="status">{advisory}</p>}
       <pre ref={frameRef} className="answer-spread"><code className="guided-code python-code"

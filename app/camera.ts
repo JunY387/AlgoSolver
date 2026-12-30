@@ -1,9 +1,13 @@
 const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
 const MAX_ORIGINAL_BYTES = 32 * 1024 * 1024;
-const FRAME_SAMPLE_WIDTH = 96;
+// Keep roughly the same horizontal sampling density as the former left-hand
+// crop, including small text on the other side of a split-screen layout.
+const FRAME_SAMPLE_WIDTH = 144;
 const FRAME_SAMPLE_HEIGHT = 54;
-const DETAIL_COLUMNS = 8;
+const DETAIL_COLUMNS = 12;
 const DETAIL_ROWS = 6;
+const TILE_WIDTH = FRAME_SAMPLE_WIDTH / DETAIL_COLUMNS;
+const TILE_HEIGHT = FRAME_SAMPLE_HEIGHT / DETAIL_ROWS;
 const STEADY_FRAME_MS = 1000;
 const REQUEST_SPACING_MS = 2500;
 const RETRY_DELAY_MS = 8000;
@@ -83,7 +87,8 @@ export async function applyNativeZoom(track: MediaStreamTrack, target: number): 
   const advanced = [...(previous.advanced ?? [])];
   // Keep the capture settings, and replace the previous zoom instead of stacking constraints.
   const retained = advanced.map((constraint: MediaTrackConstraintSet & { zoom?: number }) => {
-    const { zoom, ...other } = constraint;
+    const other = { ...constraint };
+    delete other.zoom;
     return other;
   }).filter(constraint => Object.keys(constraint).length > 0);
   const zoom = { zoom: target };
@@ -124,6 +129,7 @@ export function makeFrameReader() {
   canvas.height = FRAME_SAMPLE_HEIGHT;
   const context = canvas.getContext("2d", { willReadFrequently: true });
   if (!context) return null;
+  context.imageSmoothingQuality = "high";
 
   const sampleArea = (video: HTMLVideoElement, { x, y, width, height }: ReturnType<typeof frameCrop>) => {
     context.drawImage(video, x, y, width, height, 0, 0, FRAME_SAMPLE_WIDTH, FRAME_SAMPLE_HEIGHT);
@@ -136,21 +142,26 @@ export function makeFrameReader() {
     return sample;
   };
 
-  return (video: HTMLVideoElement, zoom: number, viewport: FrameViewport, focusStatement = false): FrameFingerprint | null => {
+  return (video: HTMLVideoElement, zoom: number, viewport: FrameViewport, statementView = false): FrameFingerprint | null => {
     if (viewport.width <= 0 || viewport.height <= 0) return null;
     try {
       const fullFrame = frameCrop(video, 1);
       const crop = frameCrop(video, zoom, viewport);
       const sensor = sampleArea(video, fullFrame);
-      const focused = focusStatement ? { ...crop, width: crop.width * .65 } : crop;
-      const visible = !focusStatement && crop.x === 0 && crop.y === 0 ? sensor : sampleArea(video, focused);
-      const geometry = `${video.videoWidth}x${video.videoHeight}/${Math.round(crop.width)}x${Math.round(crop.height)}/${focusStatement ? "statement" : "full"}`;
+      // Match the exact viewport sent by capturePhoto, regardless of where
+      // the task, samples, or editor are located on the physical screen.
+      const visible = crop.x === 0 && crop.y === 0 ? sensor : sampleArea(video, crop);
+      const geometry = `${video.videoWidth}x${video.videoHeight}/${Math.round(crop.width)}x${Math.round(crop.height)}/${statementView ? "statement" : "full"}`;
       return { visible, sensor, geometry };
     } catch {
       // A transient camera transition can make a frame unavailable to canvas.
       return null;
     }
   };
+}
+
+function detailTile(x: number, y: number) {
+  return Math.floor(y / TILE_HEIGHT) * DETAIL_COLUMNS + Math.floor(x / TILE_WIDTH);
 }
 
 function framesMatch(previous: FrameFingerprint, current: FrameFingerprint, settling = false) {
@@ -170,25 +181,33 @@ function framesMatch(previous: FrameFingerprint, current: FrameFingerprint, sett
   let changed = 0;
   let detailTotal = 0;
   const detail = new Uint32Array(DETAIL_COLUMNS * DETAIL_ROWS);
-  const width = FRAME_SAMPLE_WIDTH / DETAIL_COLUMNS;
-  const height = FRAME_SAMPLE_HEIGHT / DETAIL_ROWS;
+  const detailPixels = new Uint8Array(detail.length);
+  const net = new Float32Array(detail.length);
   for (let index = 0; index < first.length; index++) {
     const difference = Math.abs(next[index] - first[index] - exposureShift);
     total += difference;
     if (difference >= 18) changed++;
-    const x = index % FRAME_SAMPLE_WIDTH;
-    const y = Math.floor(index / FRAME_SAMPLE_WIDTH);
-    const tile = Math.floor(y / height) * DETAIL_COLUMNS + Math.floor(x / width);
     if (difference >= 16) {
+      const tile = detailTile(index % FRAME_SAMPLE_WIDTH, Math.floor(index / FRAME_SAMPLE_WIDTH));
+      net[tile] += next[index] - first[index] - exposureShift;
       detail[tile] += difference;
+      detailPixels[tile]++;
       detailTotal += difference;
     }
   }
   if (total > 6 * first.length || changed > first.length * .08) return false;
-  // A stem or option can change while most of an exam page stays identical.
-  const tilePixels = width * height;
-  return !detail.some(difference => difference > 8 * tilePixels ||
-    (difference >= .85 * tilePixels && difference >= .25 * detailTotal));
+  // A stem or option can change while most of a page stays identical.
+  // A few high-contrast samples from a blinking caret are insufficient.
+  const tilePixels = TILE_WIDTH * TILE_HEIGHT;
+  // A few lines of code can leave or enter several tiles at once while
+  // barely changing any one tile. Count directional changes so a slight
+  // camera shift (light pixels moving to adjacent pixels) largely cancels.
+  let changedTiles = 0;
+  for (let tile = 0; tile < detail.length; tile++) {
+    if (detailPixels[tile] >= 8 && Math.abs(net[tile]) >= 3.5 * tilePixels && ++changedTiles >= 3) return false;
+  }
+  return !detail.some((difference, tile) => detailPixels[tile] >= 6 &&
+    (difference > 8 * tilePixels || (difference >= .85 * tilePixels && difference >= .25 * detailTotal)));
 }
 
 function isSteady(first: Uint8Array, next: Uint8Array, exposureShift: number) {
@@ -196,6 +215,7 @@ function isSteady(first: Uint8Array, next: Uint8Array, exposureShift: number) {
   const blockWidth = 4;
   const blockHeight = 3;
   const blockArea = blockWidth * blockHeight;
+  const movingBlocks = new Uint8Array(DETAIL_COLUMNS * DETAIL_ROWS);
   let total = 0;
   let changed = 0;
   for (let y = 0; y < FRAME_SAMPLE_HEIGHT; y += blockHeight) {
@@ -211,6 +231,9 @@ function isSteady(first: Uint8Array, next: Uint8Array, exposureShift: number) {
       const difference = Math.abs(delta / blockArea - exposureShift);
       total += difference;
       if (difference >= 14) changed++;
+      // A narrow scrolling panel can move while the rest of the screen is
+      // stationary. Reset if six of a tile's nine blocks move significantly.
+      if (difference >= 24 && ++movingBlocks[detailTile(x, y)] >= 6) return false;
     }
   }
   const blocks = first.length / blockArea;
@@ -289,7 +312,7 @@ export async function capturePhoto(video: HTMLVideoElement, zoom: number, viewpo
   return encodeJpeg(video, width, height, x, y, editor);
 }
 
-export async function normalizePhoto(file: File): Promise<Blob> {
+export async function normalizePhoto(file: File, editor = false): Promise<Blob> {
   if (file.size > MAX_ORIGINAL_BYTES) {
     throw new Error("原始照片超过 32 MB，请选择较小的照片。");
   }
@@ -303,7 +326,7 @@ export async function normalizePhoto(file: File): Promise<Blob> {
     : null;
   if (bitmap) {
     try {
-      return await encodeJpeg(bitmap, bitmap.width, bitmap.height);
+      return await encodeJpeg(bitmap, bitmap.width, bitmap.height, 0, 0, editor);
     } finally {
       bitmap.close();
     }
@@ -317,7 +340,7 @@ export async function normalizePhoto(file: File): Promise<Blob> {
       element.onerror = () => reject(new Error("无法读取这张照片，请重新拍照或选择 JPG、PNG 文件。"));
       element.src = url;
     });
-    return await encodeJpeg(image, image.naturalWidth, image.naturalHeight);
+    return await encodeJpeg(image, image.naturalWidth, image.naturalHeight, 0, 0, editor);
   } finally {
     URL.revokeObjectURL(url);
   }

@@ -2,9 +2,20 @@ import type { EditorCoverage, EditorMode } from "./editor-template";
 
 export const editorRowLimit = 4000;
 const templateLimit = 16_000;
+export const sourceLimit = 48_000;
 
 export type EditorRow = { line: number; text: string };
-export type EditorCollection = { rows: EditorRow[]; mode: EditorMode; frames: number; endLine?: number };
+export type EditorCollection = {
+  rows: EditorRow[];
+  mode: EditorMode;
+  frames: number;
+  endLine?: number;
+  // The last printed number can be legible even when its source text is clipped.
+  observedThrough?: number;
+  // A code excerpt can start anywhere in a file. Only a visible gutter
+  // number sets this boundary. Solve-mode templates always start at 1.
+  observedFrom?: number;
+};
 export type EditorPage = { firstLine: number; lastLine: number; rows: EditorRow[]; atEnd: boolean; mode: EditorMode };
 
 export function readEditorRows(value: unknown): EditorRow[] | null {
@@ -81,7 +92,7 @@ function anchoredRows(known: Map<number, EditorRow>, incoming: EditorRow[]) {
   return accepted;
 }
 
-export function collectEditorPage(current: EditorCollection, page: EditorPage): EditorCollection {
+export function collectEditorPage(current: EditorCollection, page: EditorPage, readingCode = false): EditorCollection {
   const { firstLine, lastLine } = page;
   if (!Number.isSafeInteger(firstLine) || !Number.isSafeInteger(lastLine) || firstLine < 1 || lastLine < firstLine) return current;
 
@@ -97,7 +108,7 @@ export function collectEditorPage(current: EditorCollection, page: EditorPage): 
   for (const row of accepted) {
     if (rows.has(row.line) || rows.size >= editorRowLimit) continue;
     const nextCharacters = characters + row.text.length + 1;
-    if (nextCharacters > templateLimit + 1) continue;
+    if (nextCharacters > (readingCode ? sourceLimit : templateLimit) + 1) continue;
     rows.set(row.line, row);
     characters = nextCharacters;
     changed = true;
@@ -107,26 +118,51 @@ export function collectEditorPage(current: EditorCollection, page: EditorPage): 
   const merged = changed ? [...rows.values()].sort((a, b) => a.line - b.line) : current.rows;
   const mode = current.mode === "unknown" ? page.mode : current.mode;
   const highest = merged[merged.length - 1].line;
+  const through = Math.max(highest, current.observedThrough ?? 0, hasConflict ? 0 : lastLine);
+  const observedThrough = through > highest ? through : undefined;
   // An earlier viewport or a disputed frame cannot mark a new end.
-  const endLine = !hasConflict && page.atEnd && lastLine === highest && accepted.some(row => row.line === lastLine) ? lastLine
-    : current.endLine === highest ? current.endLine : undefined;
+  const endLine = !hasConflict && page.atEnd && lastLine === through && accepted.some(row => row.line === lastLine) ? lastLine
+    : current.endLine === through ? current.endLine : undefined;
 
-  if (!changed && mode === current.mode && endLine === current.endLine) return current;
-  return { rows: merged, mode, endLine, frames: current.frames + Number(changed) };
+  const observedFrom = readingCode ? Math.min(current.observedFrom ?? firstLine, firstLine) : undefined;
+  if (!changed && observedFrom === current.observedFrom && mode === current.mode && endLine === current.endLine && observedThrough === current.observedThrough) return current;
+  return { rows: merged, mode, endLine, observedThrough, ...(readingCode && { observedFrom }), frames: current.frames + Number(changed) };
+}
+
+export function formatLineRange(first: number, last: number) {
+  return first === last ? String(first) : `${first}–${last}`;
+}
+
+function allObservedLinesCaptured(collection: EditorCollection) {
+  return (collection.observedThrough ?? 0) <= collection.rows.length &&
+    (collection.endLine ?? 0) <= collection.rows.length &&
+    collection.rows.every((row, index) => row.line === index + 1);
+}
+
+export function editorGapMessage(collection: EditorCollection, readingCode = false): string {
+  const ranges: string[] = [];
+  let expected = collection.observedFrom ?? 1;
+  for (const { line } of collection.rows) {
+    if (line > expected) ranges.push(formatLineRange(expected, line - 1));
+    expected = line + 1;
+  }
+  const through = collection.observedThrough ?? collection.endLine;
+  if (through !== undefined && through >= expected) ranges.push(formatLineRange(expected, through));
+  if (!ranges.length) return "";
+  const more = ranges.length > 4 ? `等 ${ranges.length} 处` : "";
+  const missing = `第 ${ranges.slice(0, 4).join("、")} 行${more}`;
+  return readingCode ? `未读清${missing}，可补拍或交给 AI 推测。` : `请补拍编辑器${missing}，让行号和代码一起入镜。`;
 }
 
 export function editorCoverage(collection: EditorCollection, confirmedEnd: boolean): EditorCoverage {
   const last = collection.rows.at(-1)?.line;
   if (!last) return "not_visible";
-  return last === collection.rows.length && (confirmedEnd || last === collection.endLine) ? "complete" : "partial";
+  return allObservedLinesCaptured(collection) && (confirmedEnd || last === collection.endLine) ? "complete" : "partial";
 }
 
 export function editorTemplate(collection: EditorCollection) {
-  const last = collection.rows.at(-1)?.line ?? 0;
-  const length = last - 1 + collection.rows.reduce((total, row) => total + row.text.length, 0);
-  if (length > templateLimit) return "";
-  // Keep the observed text at the original positions, even for a partial template.
-  const lines = Array<string>(last).fill("");
-  for (const row of collection.rows) lines[row.line - 1] = row.text;
-  return lines.join("\n");
+  // Only a photographed, numbered blank row is a blank line. Never pad gaps.
+  if (!allObservedLinesCaptured(collection)) return "";
+  const template = collection.rows.map(row => row.text).join("\n");
+  return template.length <= templateLimit ? template : "";
 }

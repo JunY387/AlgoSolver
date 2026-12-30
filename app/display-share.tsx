@@ -10,6 +10,10 @@ import type { ScanEntry } from "./scan-session";
 function displaySnapshot(entry: ScanEntry, includePhotos: boolean): DisplaySnapshot {
   const { answer, problem } = entry;
   return {
+    readingCode: entry.readingCode, firstLine: entry.phase === "solved" ? answer?.firstLine ?? entry.firstLine : entry.firstLine,
+    unnumbered: entry.unnumbered, frameCount: entry.frameCount, separatePages: entry.separatePages,
+    stitched: answer?.stitched, inferredLines: answer?.inferredLines, assumptions: answer?.assumptions?.slice(0, 8000),
+    sourceRows: entry.readingCode && entry.phase !== "solved" ? entry.editorCollection?.rows : undefined,
     historyId: entry.historyId, savedAt: entry.savedAt, historyVersion: entry.historyVersion,
     number: problem.number, title: problem.title, kind: problem.kind, phase: entry.phase,
     summary: (answer?.summary ?? problem.summary).slice(0, 8000),
@@ -19,7 +23,7 @@ function displaySnapshot(entry: ScanEntry, includePhotos: boolean): DisplaySnaps
     code: answer?.code ?? "", approach: answer?.approach.slice(0, 24_000) ?? "",
     complexity: answer?.complexity.slice(0, 4000) ?? "",
     options: answer?.options ?? problem.options, selectedOptions: answer?.selectedOptions ?? [],
-    error: entry.error?.slice(0, 1200), editorRows: entry.phase === "solved" ? undefined : entry.editorCollection?.rows,
+    error: entry.error?.slice(0, 1200), editorRows: entry.readingCode || entry.phase === "solved" ? undefined : entry.editorCollection?.rows,
   };
 }
 
@@ -34,7 +38,12 @@ export function useDisplayShare(currentEntry: ScanEntry | undefined, scanStatus:
   const [setupError, setSetupError] = useState("");
   const [syncError, setSyncError] = useState("");
   const revision = useRef(0);
-  const transitions = useRef<{ token: string; activeId?: string; pending: { revision: number; snapshot: DisplaySnapshot }[] } | null>(null);
+  const transitions = useRef<{
+    token: string;
+    activeId?: string;
+    pending: { revision: number; snapshot: DisplaySnapshot }[];
+    flushing?: Promise<void>;
+  } | null>(null);
   const snapshotText = JSON.stringify({ snapshot: currentEntry ? displaySnapshot(currentEntry, paired) : null, scanStatus });
   const finalizedSnapshot = useEffectEvent((id: string) => {
     const entry = entries.find(item => item.historyId === id);
@@ -82,7 +91,7 @@ export function useDisplayShare(currentEntry: ScanEntry | undefined, scanStatus:
         return false;
       }
       return true;
-    }, paired ? 1_800 : 950);
+    }, paired ? 650 : 950);
   }, [room, paired, expiredCode]);
 
   useEffect(() => {
@@ -104,13 +113,16 @@ export function useDisplayShare(currentEntry: ScanEntry | undefined, scanStatus:
 
     async function send(token: string) {
       try {
-        // A newer render may cancel this HTTP request. The queue keeps the
-        // final revision of each prior question until the server acknowledges it.
-        while (stream.pending.length && !controller.signal.aborted) {
-          const final = stream.pending[0];
-          await requestDisplay("PUT", { token, body: final, signal: controller.signal });
-          if (controller.signal.aborted) return;
-          stream.pending.shift();
+        // Only live previews are superseded. A new render waits for the same
+        // archive writes, in revision order, before publishing the current view.
+        if (stream.pending.length) {
+          stream.flushing ??= (async () => {
+            while (stream.pending.length) {
+              await requestDisplay("PUT", { token, body: stream.pending[0] });
+              stream.pending.shift();
+            }
+          })().finally(() => { stream.flushing = undefined; });
+          await stream.flushing;
         }
         if (controller.signal.aborted) return;
         await requestDisplay("PUT", { token, body: { ...update, scannerNow: Date.now() }, signal: controller.signal });

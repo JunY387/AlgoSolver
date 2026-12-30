@@ -1,6 +1,7 @@
 import type { Box } from "./capture-conflicts";
-// Bounded JPEG copies for viewing the scan. They never supply text to the solver.
-async function withSourceImage<T>(photo: Blob, use: (image: ImageBitmap | HTMLImageElement) => Promise<T | undefined>): Promise<T | undefined> {
+// Bounded JPEGs for preview and multi-screen code reading. The solve workflow
+// still uses its separate original capture and numbered transcription.
+async function withSourceImage<T>(photo: Blob, processImage: (image: ImageBitmap | HTMLImageElement) => Promise<T | undefined>): Promise<T | undefined> {
   if (typeof document === "undefined" || !photo.size) return;
   let bitmap: ImageBitmap | undefined;
   let objectUrl: string | undefined;
@@ -20,7 +21,7 @@ async function withSourceImage<T>(photo: Blob, use: (image: ImageBitmap | HTMLIm
       });
       image = element;
     }
-    if (image.width && image.height) return await use(image);
+    if (image.width && image.height) return await processImage(image);
   } catch {
     // A preview failure must not discard a successfully recognized question.
   } finally {
@@ -29,8 +30,8 @@ async function withSourceImage<T>(photo: Blob, use: (image: ImageBitmap | HTMLIm
   }
 }
 
-export async function sourcePhotoPreview(photo: Blob): Promise<string | undefined> {
-  return withSourceImage(photo, async image => {
+export async function sourcePhotoPreview(photo: Blob, readingCode = false): Promise<string | undefined> {
+  const preview = await withSourceImage(photo, async image => {
     const canvas = document.createElement("canvas");
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
@@ -43,6 +44,22 @@ export async function sourcePhotoPreview(photo: Blob): Promise<string | undefine
       if (url.startsWith("data:image/jpeg;base64,") && url.length <= 180_000) return url;
     }
   });
+  if (preview || !readingCode || photo.type !== "image/jpeg" || photo.size < 3 || photo.size > 2 * 1024 * 1024) return preview;
+
+  // A manual code capture can still be useful when both preview generation and OCR fail.
+  try {
+    const bytes = new Uint8Array(await photo.arrayBuffer());
+    if (bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) return;
+    const parts: string[] = [];
+    const chunk = 12 * 1024; // Multiple of three so only the last Base64 chunk needs padding.
+    for (let i = 0; i < bytes.length; i += chunk) {
+      parts.push(btoa(String.fromCharCode(...bytes.subarray(i, i + chunk))));
+    }
+    return "data:image/jpeg;base64," + parts.join("");
+  } catch {
+    // Let any successful transcription survive a failed read of the original Blob.
+    return;
+  }
 }
 
 // Each strip retains pixels from the original capture. Review sends this sheet only.

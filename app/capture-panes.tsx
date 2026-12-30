@@ -4,7 +4,10 @@ import { useState } from "react";
 import type { ReactNode } from "react";
 import type { EditorRow } from "./editor-collection";
 import EditorLines from "./editor-lines";
+import ReadCodeResult, { SourcePreview } from "./read-code-result";
 import GuidedCode from "./guided-code";
+import type { CodeAnalysis } from "./code-analysis";
+import type { ReadFrame } from "./document-capture";
 import AnswerPanel from "./display/answer-panel";
 import FitColumns from "./display/fit-columns";
 import "./display/single-screen.css";
@@ -27,6 +30,7 @@ function Pane({ label, photo, photoLabel, contentKey, children }: PaneProps) {
         {photo && <button type="button" className="button secondary compact" aria-expanded={visiblePhoto}
           onClick={() => setShowPhoto(!showPhoto)}>{visiblePhoto ? "收起原图" : "查看原图"}</button>}
       </div>
+      {/* eslint-disable-next-line @next/next/no-img-element -- Camera preview stored as a local data URL. */}
       {visiblePhoto && <div className="display-source-photo"><img src={photo} alt={photoLabel} /></div>}
       <FitColumns contentKey={contentKey}>{children}</FitColumns>
     </section>
@@ -43,16 +47,29 @@ type CapturePanesProps = {
   legacyCode?: string;
   collectingEditor?: boolean;
   answer?: string;
+  analysis?: CodeAnalysis & { summary?: string };
+  unnumbered?: boolean;
+  frameCount?: number;
+  readFrames?: readonly ReadFrame[];
+  separatePages?: boolean;
+  readingCode?: boolean;
+  firstLine?: number;
   choice?: boolean;
   onCopy?: () => void;
   copyMessage?: string;
 };
 
 export default function CapturePanes({ stage, title, statement, statementPhoto, editorPhoto, rows = [], legacyCode,
-  collectingEditor, answer, choice, onCopy, copyMessage }: CapturePanesProps) {
+  collectingEditor, answer, analysis, unnumbered, frameCount, readFrames, separatePages, readingCode, firstLine, choice, onCopy, copyMessage }: CapturePanesProps) {
   const currentStage = stage ?? (answer !== undefined ? "solved" : collectingEditor ? "editor" : "statement");
+  if (readingCode) {
+    return currentStage === "solved" && answer !== undefined && analysis
+      ? <ReadCodeResult code={answer} firstLine={firstLine} analysis={{ ...analysis, readFrames }} />
+      : <SourcePreview rows={rows} firstLine={firstLine} photo={editorPhoto} unnumbered={unnumbered}
+        readFrames={readFrames} frameCount={frameCount} separatePages={separatePages} pending={currentStage === "solving"} />;
+  }
   if (currentStage === "solved" && !choice && answer !== undefined) {
-    return <AnswerPanel code={answer} onCopy={onCopy} copyMessage={copyMessage} />;
+    return <AnswerPanel code={answer} analysis={analysis} onCopy={onCopy} copyMessage={copyMessage} />;
   }
   const showStatement = currentStage === "statement";
   return (
@@ -69,7 +86,7 @@ export default function CapturePanes({ stage, title, statement, statementPhoto, 
             : <p>{collectingEditor ? "正在收录编辑器，已核对 0 行。" : "等待收录编辑器。"}</p>}
         </Pane>
       )}
-      {showStatement && <Pane label="题面" photo={statementPhoto} photoLabel="本题首次收录的实拍原图"
+      {showStatement && <Pane label="题面" photo={statementPhoto} photoLabel="本题最近一次收录的实拍原图"
         contentKey={JSON.stringify([title, statement])}>
         {title && <h1>{title}</h1>}
         <p className="preserve-lines">{statement || "等待收录题面。"}</p>

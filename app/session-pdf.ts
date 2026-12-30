@@ -1,5 +1,6 @@
 import { editorLabels } from "./editor-template";
 import type { AnswerEditor } from "./editor-template";
+import type { EditorRow } from "./editor-collection";
 import { downloadBlob } from "./download-blob";
 
 export type SessionPdfProblem = {
@@ -10,6 +11,14 @@ export type SessionPdfProblem = {
   approach: string;
   complexity: string;
   code: string;
+  readingCode?: boolean;
+  unnumbered?: boolean;
+  stitched?: boolean;
+  inferredLines?: number[];
+  assumptions?: string;
+  frameCount?: number;
+  firstLine?: number;
+  sourceRows?: readonly EditorRow[];
   editor?: AnswerEditor;
   kind?: "algorithm" | "single_choice" | "multiple_choice";
   options?: readonly { label: string; text: string }[];
@@ -43,15 +52,78 @@ type SectionLayout = {
   foreground: string;
 };
 
+type ReadCodeRecord = Pick<SessionPdfProblem, "title" | "summary" | "approach" | "complexity" | "code" |
+  "firstLine" | "sourceRows" | "unnumbered" | "stitched" | "inferredLines" | "assumptions" | "frameCount">;
+
+function readingNotes(record: ReadCodeRecord) {
+  const notes: [string, string][] = [];
+  const count = record.frameCount ? `共收录 ${record.frameCount} 屏。` : "";
+  if (record.stitched) {
+    const inferred = [...new Set(record.inferredLines)].sort((a, b) => a - b);
+    notes.push(
+      ["拼接说明", count + "AI 拼接稿可能包含推断内容。解析中的「第 N 行」按拼接稿从 1 编号。"],
+      ["推断行号", inferred.length ? "第 " + inferred.join("、") + " 行" : "模型未标出具体行号。"],
+      ["推断依据", record.assumptions?.trim() || "模型未提供推断依据。"],
+    );
+  } else {
+    const note = count + (record.unnumbered ? "代码按收录顺序从 1 编号，解析中的「第 N 行」指收录序号。" : "");
+    if (note) notes.push(["收录说明", note]);
+  }
+  return notes;
+}
+
+function codeRows(record: ReadCodeRecord): readonly EditorRow[] {
+  if (!record.code) return record.sourceRows ?? [];
+  const start = record.stitched ? 1 : record.firstLine ?? 1;
+  return record.code.split(/\r\n?|\n/).map((text, index) => ({ line: start + index, text }));
+}
+
+function fencedCode(text: string) {
+  // A string or comment in the captured source may itself contain Markdown fences.
+  const longest = (text.match(/`+/g) ?? []).reduce((max, run) => Math.max(max, run.length), 2);
+  const fence = "`".repeat(longest + 1);
+  return `${fence}\n${text}\n${fence}`;
+}
+
+export function buildReadCodeMarkdown(record: ReadCodeRecord) {
+  const parts = ["# " + (record.title.trim() || "代码解析")];
+  for (const [label, text] of readingNotes(record)) parts.push("## " + label, text);
+  if (record.summary) parts.push("## 代码概述", record.summary);
+  if (record.approach) parts.push("## 代码解析", record.approach);
+  if (record.complexity) parts.push("## 复杂度", record.complexity);
+  const rows = codeRows(record);
+  if (rows.length) {
+    const width = String(rows[rows.length - 1].line).length;
+    const numbered = rows.map(row => String(row.line).padStart(width) + "  " + row.text).join("\n");
+    if (record.code) {
+      const sourceHeading = record.stitched ? "## AI 拼接稿"
+        : record.unnumbered ? "## 原代码" : "## 原代码（从第 " + rows[0].line + " 行开始）";
+      const gutter = record.stitched ? "拼接稿行号" : record.unnumbered ? "收录序号" : "原始行号";
+      parts.push(sourceHeading, fencedCode(record.code),
+        "<details><summary>查看" + gutter + "</summary>", fencedCode(numbered), "</details>");
+    } else {
+      parts.push(record.unnumbered ? "## 代码（收录序号）" : "## 已收录的代码行", fencedCode(numbered));
+    }
+  }
+  return parts.join("\n\n") + "\n";
+}
+
+export function downloadReadCodeMarkdown(record: ReadCodeRecord) {
+  const name = record.title.replace(/[\\/:*?"<>|]/g, "-").slice(0, 75).trim() || "代码解析";
+  downloadBlob(new Blob([buildReadCodeMarkdown(record)], { type: "text/markdown;charset=utf-8" }), name + ".md");
+}
+
 export async function downloadHistoryPdf(records: readonly SessionPdfProblem[]) {
   const pdf = await buildSessionPdf(records);
   const name = records.length === 1 ? records[0].title.replace(/[\\/:*?"<>|]/g, "-").slice(0, 75).trim() : "";
   const date = new Intl.DateTimeFormat("sv-SE").format(new Date());
-  downloadBlob(pdf, (name || `扫描题目-${date}-共${records.length}题`) + ".pdf");
+  const fallback = records.some(record => record.readingCode)
+    ? `扫描记录-${date}-共${records.length}条` : `扫描题目-${date}-共${records.length}题`;
+  downloadBlob(pdf, (name || fallback) + ".pdf");
 }
 
 export async function buildSessionPdf(records: readonly SessionPdfProblem[], startedAt?: Date): Promise<Blob> {
-  if (records.length === 0) throw new Error("暂无可导出的题目。");
+  if (records.length === 0) throw new Error("暂无可导出的记录。");
 
   const canvas = document.createElement("canvas");
   canvas.width = Math.ceil(pageWidth * pixelScale);
@@ -66,8 +138,11 @@ export async function buildSessionPdf(records: readonly SessionPdfProblem[], sta
   const timestamp = startedAt && Number.isFinite(startedAt.getTime())
     ? new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" }).format(startedAt)
     : "";
-  const details = timestamp ? `${timestamp} 开始扫描    共 ${records.length} 道` : `共 ${records.length} 道`;
-  const reportTitle = records.some(record => choiceType(record.kind)) ? "题目扫描记录" : "算法题扫描记录";
+  const containsCode = records.some(record => record.readingCode);
+  const count = `共 ${records.length} ${containsCode ? "条记录" : "道"}`;
+  const details = timestamp ? `${timestamp} 开始扫描    ${count}` : count;
+  const reportTitle = containsCode ? records.every(record => record.readingCode) ? "代码阅读记录" : "扫描记录"
+    : records.some(record => choiceType(record.kind)) ? "题目扫描记录" : "算法题扫描记录";
   let y = contentTop;
 
   function paintPage() {
@@ -109,8 +184,8 @@ export async function buildSessionPdf(records: readonly SessionPdfProblem[], sta
     y += 21;
   }
 
-  function prepareSection(label: string, value: string, style: "body" | "code" | "choice-answer" = "body"): SectionLayout | null {
-    if (!value.trim()) return null;
+  function prepareSection(label: string, value: string | readonly EditorRow[], style: "body" | "code" | "choice-answer" = "body"): SectionLayout | null {
+    if (typeof value === "string" ? !value.trim() : !value.length) return null;
 
     const code = style === "code";
     const emphasized = style === "choice-answer";
@@ -120,26 +195,27 @@ export async function buildSessionPdf(records: readonly SessionPdfProblem[], sta
     const font = `${emphasized ? "700 " : ""}${fontSize}px ${code ? codeFont : bodyFont}`;
     const background = code ? "#eef4ef" : emphasized ? "#e4f3ea" : "";
     ctx.font = font;
-    const lines = wrapText(ctx, value, contentWidth - inset * 2, code);
+    const width = contentWidth - inset * 2;
+    const lines = typeof value === "string" ? wrapText(ctx, value, width, code) : wrapCodeRows(ctx, value, width);
     const foreground = emphasized ? "#125140" : ink;
     const baselineOffset = fontSize + (emphasized ? 3.5 : 1.5);
     return { label, lines, font, lineHeight, baselineOffset, inset, background, foreground };
   }
 
-  async function drawStatementPhoto(source: string) {
+  async function drawPhoto(source: string, label: string) {
     const image = new Image();
     image.src = source;
     try {
       await image.decode();
     } catch {
-      await drawSection(prepareSection("题面原图", "原图无法读取。")!);
+      await drawSection(prepareSection(label, "原图无法读取。")!);
       return;
     }
     const scale = Math.min(contentWidth / image.naturalWidth, (contentBottom - contentTop - 21) / image.naturalHeight);
     const width = image.naturalWidth * scale;
     const height = image.naturalHeight * scale;
     if (y + 21 + height > contentBottom) await nextPage();
-    sectionHeading("题面原图");
+    sectionHeading(label);
     ctx.drawImage(image, margin, y, width, height);
     y += height + 14;
   }
@@ -170,22 +246,32 @@ export async function buildSessionPdf(records: readonly SessionPdfProblem[], sta
   try {
     for (const record of records) {
       const number = record.number.trim().replace(/^(?:第|[#＃])\s*|\s*题$/g, "");
-      const title = titleWithoutNumber(record.title, number);
+      const title = record.readingCode ? record.title.trim() || "代码解析" : titleWithoutNumber(record.title, number);
       const choice = choiceType(record.kind);
       const hasAnswer = !record.phase || record.phase === "solved";
       const headingFont = `700 18px ${bodyFont}`;
       ctx.font = headingFont;
       const titleLines = wrapText(ctx, title, contentWidth, false);
-      const opening = [prepareSection("识别原题", record.statement)];
+      const opening = record.readingCode ? readingNotes(record).map(([label, text]) => prepareSection(label, text))
+        : [prepareSection("识别原题", record.statement)];
       if (choice) {
         const options = record.options?.map(option => `${option.label.trim()}    ${option.text.trim()}`) ?? [];
         opening.push(prepareSection("选项", options.join("\n")));
       }
-      opening.push(prepareSection("题目总结", record.summary));
+      opening.push(prepareSection(record.readingCode ? "代码概述" : "题目总结", record.summary));
 
       let sections: (SectionLayout | null)[];
       let keepHeight = 18 + Math.min(titleLines.length, 2) * 25 + 53;
-      if (choice) {
+      if (record.readingCode) {
+        const heading = record.stitched ? "AI 拼接稿"
+          : (hasAnswer ? "原代码" : "已收录的代码行") + (record.unnumbered ? "（收录序号）" : "");
+        sections = [
+          ...opening,
+          prepareSection("代码解析", record.approach),
+          prepareSection("复杂度", record.complexity),
+          prepareSection(heading, codeRows(record), "code"),
+        ];
+      } else if (choice) {
         const selection = record.selectedOptions?.map(label => label.trim()).filter(Boolean) ?? [];
         const correct = prepareSection("答案", selection.join("、") || "暂无答案", "choice-answer");
         const core = [...opening, correct];
@@ -211,7 +297,8 @@ export async function buildSessionPdf(records: readonly SessionPdfProblem[], sta
       }
       ctx.font = `700 10.5px ${bodyFont}`;
       ctx.fillStyle = accent;
-      ctx.fillText(`题号 ${number || "未识别"}${choice ? `    ${choice}` : ""}`, margin, y + 11);
+      const label = record.readingCode ? "看题 · 代码阅读" : `题号 ${number || "未识别"}${choice ? `    ${choice}` : ""}`;
+      ctx.fillText(label, margin, y + 11);
       y += 18;
       for (const line of titleLines) {
         if (y + 25 > contentBottom) await nextPage();
@@ -223,7 +310,9 @@ export async function buildSessionPdf(records: readonly SessionPdfProblem[], sta
       y += 10;
 
       for (const section of sections) if (section) await drawSection(section);
-      if (record.statementPhoto?.startsWith("data:image/jpeg;base64,")) await drawStatementPhoto(record.statementPhoto);
+      if (!(record.readingCode && (record.stitched || record.frameCount)) && record.statementPhoto?.startsWith("data:image/jpeg;base64,")) {
+        await drawPhoto(record.statementPhoto, record.readingCode ? "代码原图" : "题面原图");
+      }
     }
     await savePage();
     return packPdf(pages, canvas.width, canvas.height);
@@ -244,6 +333,15 @@ function titleWithoutNumber(title: string, number: string) {
   const literalNumber = number.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const prefix = new RegExp(`^\\s*(?:第\\s*|[#＃]\\s*)?${literalNumber}(?:\\s*题[\\s.．:：、)）-]*|[\\s.．:：、)）-]+)`, "i");
   return title.trim().replace(prefix, "").trim() || "算法题";
+}
+
+function wrapCodeRows(ctx: CanvasRenderingContext2D, rows: readonly EditorRow[], width: number) {
+  const digits = String(rows[rows.length - 1].line).length;
+  const indent = " ".repeat(digits + 2);
+  const textWidth = width - ctx.measureText(indent).width;
+  // Soft wraps must not look like newly photographed source lines.
+  return rows.flatMap(row => wrapText(ctx, row.text, textWidth, true)
+    .map((part, index) => (index ? indent : String(row.line).padStart(digits) + "  ") + part));
 }
 
 function wrapText(ctx: CanvasRenderingContext2D, text: string, width: number, code: boolean) {

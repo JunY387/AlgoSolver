@@ -15,6 +15,13 @@
   padding: max(7px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 7px max(12px, env(safe-area-inset-left));
 }
 .display-toolbar-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 5px 7px; }
+.display-toolbar-actions .switch-question { margin-inline-start: 8px; border-color: #bb9670; color: #794416; }
+.display-toolbar-actions [aria-pressed="true"] { background: #e0f4e6; color: #175338; border-color: #83b89c; }
+.display-toolbar-actions button { white-space: nowrap; }
+/* Keep the two capture buttons still as a question gains an editor or an answer. */
+.display-toolbar-actions .capture-solve { min-inline-size: 8.65em; }
+.captured-editor-gap { break-inside: avoid; margin-block: .18em; }
+.captured-editor-gap mark { padding-inline: .45em; background: #ffe3af; color: #703800; border-radius: .28em; font-weight: 650; }
 .display-shell .brand-icon { width: 29px; height: 29px; border-radius: 8px; }
 .display-shell .brand { gap: 7px; }
 .display-view {

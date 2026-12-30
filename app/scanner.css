@@ -119,6 +119,11 @@
 
 .scanner-primary:not(:disabled):hover { background: #aeeac3; }
 
+.scanner-controls-collecting .scanner-button { padding-inline: 10px; min-height: 42px; font-size: .875rem; }
+.scanner-controls-collecting .capture-solve { min-inline-size: 8.65em; }
+.scanner-controls .scanner-neutral[aria-pressed="true"] { color: #ccf5d8; border-color: #8fdbac; }
+.scanner-controls .scanner-button:disabled { opacity: .65; cursor: default; }
+
 .scanner-stop {
   background: #542e2a;
   border-color: #ffd4c74d;

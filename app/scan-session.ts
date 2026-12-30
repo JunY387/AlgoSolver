@@ -3,14 +3,15 @@
 import { useEffect, useRef, useState } from "react";
 import { chooseConflicts, editorConflicts, statementConflicts, applyStatementChoices, type Conflict } from "./capture-conflicts";
 import { readLocatedRows } from "./editor-image-rows";
+import { collectReadFrame, enrichReadFrame, maxReadFrames, type ReadFrame } from "./document-capture";
 import { conflictPhoto, sourcePhotoPreview } from "./source-photo";
 import type { FrameOutcome } from "./camera";
 import { editorModes, readEditor } from "./editor-template";
-import { collectEditorPage, editorCoverage, editorTemplate, readEditorRows, startEditorCollection } from "./editor-collection";
-import type { CaptureControl, CaptureRequest, ManualCaptureRequest } from "./display-snapshot";
+import { collectEditorPage, editorCoverage, editorTemplate, editorGapMessage, startEditorCollection } from "./editor-collection";
+import type { CaptureClick, CaptureControl, CaptureRequest, ManualCaptureRequest } from "./display-snapshot";
 import type { EditorCollection } from "./editor-collection";
-import type { AnswerEditor, EditorCoverage, EditorInfo } from "./editor-template";
-import { finalizeStatementTranscript, mergeStatementTranscript, questionSections } from "./question-collection";
+import type { AnswerEditor, EditorInfo } from "./editor-template";
+import { finalizeStatementTranscript, mergeStatementTranscript, questionSections, sameQuestionNumber, plainTitle, continuesQuestion } from "./question-collection";
 import type { QuestionSections } from "./question-collection";
 import { collectionMessage, collectionProgress } from "./long-scan";
 import type { AnswerHold, CollectionProgress } from "./long-scan";
@@ -22,7 +23,16 @@ export type ChoiceKind = "single_choice" | "multiple_choice";
 type QuestionKind = "algorithm" | ChoiceKind;
 export type ChoiceOption = { label: string; text: string };
 
+export type ScanMode = "solve" | "read";
+
 export type Answer = {
+  readingCode?: boolean;
+  unnumbered?: boolean;
+  frameCount?: number;
+  stitched?: boolean;
+  inferredLines?: number[];
+  assumptions?: string;
+  firstLine?: number;
   status: "solved" | "unreadable" | "not_algorithm";
   kind?: QuestionKind;
   options?: ChoiceOption[];
@@ -69,6 +79,12 @@ export type ScanVoiceEvent = {
 };
 
 export type ScanEntry = {
+  readingCode?: boolean;
+  unnumbered?: boolean;
+  readFrames?: ReadFrame[];
+  frameCount?: number;
+  separatePages?: boolean;
+  firstLine?: number;
   id: string;
   historyId: string;
   savedAt: number;
@@ -87,6 +103,8 @@ export type ScanEntry = {
 };
 
 type Run = {
+  readingCode: boolean;
+  imagesOnly: boolean;
   startedAt: Date;
   running: boolean;
   key: string;
@@ -98,9 +116,12 @@ type Run = {
   announced: Set<string>;
   reviews: Map<string, string>;
   checking: AbortController | null;
+  previewReads: Map<ReadFrame, AbortController>;
   hold?: AnswerHold;
   captureControl?: CaptureControl & { entryId?: string };
-  pendingCapture?: CaptureRequest;
+  autoContinue: boolean;
+  target: "statement" | "editor";
+  undo?: { entry: ScanEntry; target: Run["target"] };
   manualCapture?: ManualCaptureRequest;
   solving: AbortController | null;
   message: string;
@@ -119,7 +140,7 @@ const emptySnapshot = {
   hold: undefined as AnswerHold | undefined,
   captureControl: undefined as CaptureControl | undefined,
   manualCapture: undefined as ManualCaptureRequest | undefined,
-  message: "拍清题干和全部选项，或算法题的样例。",
+  message: "对准题目，点「扫本题」开始收录。",
 };
 
 class AnalysisError extends Error {
@@ -130,13 +151,14 @@ async function analyzeRequest(path: string, key: string, payload: FormData | obj
   const headers: Record<string, string> = { "X-OpenAI-Key": key };
   const body = payload instanceof FormData ? payload : JSON.stringify(payload);
   if (typeof body === "string") headers["Content-Type"] = "application/json";
+  const explaining = path === "/api/stitch-code";
   const solving = path === "/api/solve" || path === "/api/solve-recognized";
   const controller = new AbortController();
   const cancel = () => controller.abort();
   signal.addEventListener("abort", cancel, { once: true });
   if (signal.aborted) cancel();
   // Allow the server's three 120-second solve attempts and time to deliver the answer.
-  const timeout = setTimeout(cancel, solving ? 370_000 : 65_000);
+  const timeout = setTimeout(cancel, solving ? 370_000 : explaining ? 130_000 : 65_000);
   try {
     const response = await fetch(path, { method: "POST", headers, body, signal: controller.signal });
     const value: unknown = await response.json().catch(() => null);
@@ -150,7 +172,7 @@ async function analyzeRequest(path: string, key: string, payload: FormData | obj
   } catch (error) {
     if (signal.aborted || error instanceof AnalysisError) throw error;
     if (controller.signal.aborted) {
-      throw new AnalysisError(solving ? "解题请求超时，可用已收录题面重新解题。" : "识别请求超时，请重试扫描。", 504);
+      throw new AnalysisError(explaining ? "解析超时，可以用已收录的代码重试。" : solving ? "解题请求超时，可用已收录题面重新解题。" : "识别请求超时，请重试扫描。", 504);
     }
     throw new AnalysisError("暂时无法连接分析服务，请检查网络后重试。", 503);
   } finally {
@@ -163,6 +185,29 @@ export async function solvePhoto(photo: Blob, key: string, signal: AbortSignal):
   const value = await analyzeRequest("/api/solve", key, photoForm(photo), signal);
   if (!isAnswer(value)) throw new Error("未收到完整的解题结果，请重试。");
   return value;
+}
+
+async function explainSource(entry: ScanEntry, key: string, signal: AbortSignal): Promise<Answer> {
+  const frames = entry.readFrames;
+  if (!frames?.length) throw new Error("请先收录画面。");
+  const result = await analyzeRequest("/api/stitch-code", key, { frames }, signal);
+  if (!isObject(result) || result.status !== "solved" || typeof result.approach !== "string" || !result.approach.trim() ||
+      typeof result.code !== "string" || !result.code.trim()) {
+    throw new Error(isObject(result) && typeof result.message === "string" && result.message
+      ? result.message : "未收到有效解析。已保留画面，可补录或重试。");
+  }
+  const count = result.code.split("\n").length;
+  const inferredLines = Array.isArray(result.inferredLines)
+    ? result.inferredLines.filter(n => Number.isSafeInteger(n) && n >= 1 && n <= count) : [];
+  return {
+    status: "solved", kind: "algorithm", readingCode: true, firstLine: 1,
+    stitched: true, inferredLines, assumptions: typeof result.assumptions === "string" ? result.assumptions : "",
+    frameCount: frames.length, unnumbered: entry.unnumbered,
+    title: typeof result.title === "string" && result.title.trim() ? result.title.trim().slice(0, 400) : entry.problem.title,
+    statement: "", summary: typeof result.summary === "string" ? result.summary : "",
+    approach: result.approach, complexity: typeof result.complexity === "string" ? result.complexity : "",
+    code: result.code, message: typeof result.message === "string" ? result.message : "",
+  };
 }
 
 export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, isVoiceBusy: () => boolean, onNext?: () => void) {
@@ -192,27 +237,38 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
     const current = run.currentId ? run.entries.get(run.currentId) : undefined;
     const collecting = current?.phase === "collecting" ? current : undefined;
     const failed = current?.phase === "failed" ? current : undefined;
-    if (run.running && !run.hold && (collecting || failed || !current || current.phase === "solved")) {
-      const target = collecting?.editorCollection || failed?.problem.kind === "algorithm" ? "editor" : "statement";
-      const entryId = collecting?.id ?? failed?.id;
-      const canAdvance = !!failed || !!collecting && (collecting.problem.kind === "algorithm" || hasChoiceInput(collecting.problem));
-      if (run.captureControl?.entryId !== entryId || run.captureControl?.target !== target || run.captureControl?.canAdvance !== canAdvance) {
-        run.captureControl = { id: crypto.randomUUID(), scanId: crypto.randomUUID(), entryId, target, canAdvance };
+    const target = run.target;
+    const gap = !run.readingCode && current?.editorCollection && editorGapMessage(current.editorCollection);
+    if (run.running && !run.hold && !run.blockedKey && (collecting || failed || !current)) {
+      const entryId = current?.id;
+      const canAdvance = run.readingCode ? !!current?.readFrames?.length : !!current && (current.problem.kind === "algorithm"
+        ? !gap && (!!current.statementTranscript.trim() || !!current.editorCollection?.rows.some(row => row.text.trim()))
+          && (target !== "editor" || !!current.editorCollection?.rows.length)
+        : hasChoiceInput(current.problem));
+      if (run.captureControl?.entryId !== entryId || run.captureControl?.target !== target) {
+        run.captureControl = { id: crypto.randomUUID(), scanId: crypto.randomUUID(), entryId, target };
       }
+      run.captureControl = { ...run.captureControl, canAdvance, autoContinue: run.autoContinue,
+        canReturn: current?.readingCode && current.answer ? true : undefined,
+        readingCode: run.readingCode || undefined, imagesOnly: run.imagesOnly || undefined,
+        unnumbered: current?.unnumbered, frameCount: current?.frameCount,
+        canUndo: !!run.undo && run.undo.entry.id === entryId, editorGap: gap || undefined,
+        busy: !!run.checking || (!!run.manualCapture && run.manualCapture.scanId === run.captureControl.scanId) };
     } else {
       run.captureControl = undefined;
     }
     const control = run.captureControl;
-    if (run.pendingCapture?.id !== control?.id) run.pendingCapture = undefined;
     if (run.manualCapture?.scanId !== control?.scanId) run.manualCapture = undefined;
     setSnapshot({
       startedAt: run.startedAt, running: run.running, currentId: run.currentId,
       entries: Array.from(run.entries.values()), detectBusy: !!run.checking,
       keyRevision: run.keyRevision, autoPaused: run.blockedKey,
       pending: run.solving ? 1 : 0, message: run.message,
-      long: run.running && collecting ? collectionProgress(collecting.editorCollection?.frames ?? collecting.collection?.frames ?? 0, !!run.checking) : null,
+      long: run.running && collecting ? collectionProgress(
+        collecting.frameCount ?? (target === "editor" ? collecting.editorCollection : collecting.collection)?.frames ?? 0, !!run.checking) : null,
       hold: run.hold,
-      captureControl: control && { id: control.id, target: control.target, scanId: control.scanId, canAdvance: control.canAdvance },
+      captureControl: control && { id: control.id, target, unnumbered: control.unnumbered, frameCount: control.frameCount, readingCode: control.readingCode, imagesOnly: control.imagesOnly, scanId: control.scanId, canAdvance: control.canAdvance,
+        canUndo: control.canUndo, canReturn: control.canReturn, autoContinue: control.autoContinue, editorGap: control.editorGap, busy: control.busy },
       manualCapture: run.manualCapture,
     });
   }
@@ -225,16 +281,19 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
     release(run);
     run.checking = null;
     run.solving = null;
-    const saved = finalizeEntryStatement(entry);
+    const saved = finalizeEntry(entry);
     run.entries.set(entry.id, entry.phase === "solving"
-      ? { ...saved, phase: "failed", error: "已切换到下一题，本次解题已停止。" } : saved);
+      ? { ...saved, phase: "failed", error: run.readingCode ? "已切换到下一题，本次解析已停止。" : "已切换到下一题，本次解题已停止。" } : saved);
     run.currentId = null;
     run.hold = undefined;
     run.captureControl = undefined;
-    run.pendingCapture = undefined;
+    run.target = run.readingCode ? "editor" : "statement";
+    run.undo = undefined;
     run.manualCapture = undefined;
     run.reviews.clear();
-    run.message = run.blockedKey ? "请设置 OpenAI 密钥后继续。" : "已切换到下一题，请对准新题的题干。";
+    run.message = run.blockedKey ? "请设置 OpenAI 密钥后继续。"
+      : run.imagesOnly ? "请选择下一段代码的图片。" : run.readingCode ? "已切换。对准代码或相关说明，点「扫代码」。"
+      : "已切换。对准新题后点「扫本题」或「扫编辑器」。";
     callbacks.current.onNext?.();
     publish(run);
     return true;
@@ -253,28 +312,39 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
     return !!activeRun.current?.solving || callbacks.current.isVoiceBusy();
   }
 
-  function start(key: string) {
+  function start(key: string, mode: ScanMode = "solve", imagesOnly = false) {
     if (activeRun.current?.running || isBusy()) return;
     const prior = activeRun.current;
     const run: Run = {
+      readingCode: mode === "read", imagesOnly,
       startedAt: new Date(), running: true, key, keyRevision: 0, blockedKey: false,
-      currentId: null, entries: new Map(), archived: new Map(), announced: new Set(), reviews: new Map(), checking: null, solving: null,
-      message: "自动扫描已开启。对准题目开头或完整题面，并保持手机稳定。",
+      currentId: null, entries: new Map(), archived: new Map(), announced: new Set(), reviews: new Map(), checking: null, solving: null, previewReads: new Map(),
+      autoContinue: !imagesOnly, target: mode === "read" ? "editor" : "statement",
+      message: imagesOnly ? "请选择代码或说明图片。" : mode === "read" ? "点「扫代码」收录画面。无需行号，翻页可留几行重叠。"
+        : "对准题目点「扫本题」。只有带行号的代码时可先点「扫编辑器」。",
     };
     activeRun.current = run;
     if (prior) release(prior);
     publish(run);
   }
 
+  function reset() {
+    const run = activeRun.current;
+    if (run) release(run);
+    activeRun.current = null;
+    setSnapshot(emptySnapshot);
+  }
+
   function stop() {
     const run = activeRun.current;
     if (!run?.running) return;
     run.running = false;
+    cancelPreviews(run);
     run.hold = undefined;
     run.checking?.abort();
     run.checking = null;
-    for (const [id, entry] of run.entries) run.entries.set(id, finalizeEntryStatement(entry));
-    run.message = "扫描已结束，已整理收录题面。";
+    for (const [id, entry] of run.entries) run.entries.set(id, finalizeEntry(entry));
+    run.message = run.readingCode ? "已结束本场代码收录。" : "扫描已结束，已整理收录题面。";
     publish(run);
   }
 
@@ -284,7 +354,7 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
     run.checking.abort();
     run.checking = null;
     const current = run.currentId && run.entries.get(run.currentId);
-    run.message = current ? entryMessage(current) : "自动扫描已开启。";
+    run.message = current ? entryMessage(current) : "请点击扫描。";
     publish(run);
   }
 
@@ -293,6 +363,7 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
     if (!run) return;
     run.checking?.abort();
     run.checking = null;
+    cancelPreviews(run);
     run.key = key;
     run.keyRevision++;
     run.blockedKey = !key;
@@ -303,10 +374,11 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
   }
 
   function startSolving(run: Run, collected: ScanEntry) {
-    const entry = finalizeEntryStatement(collected);
+    cancelPreviews(run);
+    const entry = finalizeEntry(collected);
     const controller = new AbortController();
     run.solving = controller;
-    run.message = entry.problem.editor?.coverage === "complete" ? "题面与编辑器已收录，正在解题。" : "正在解题…";
+    run.message = run.readingCode ? `正在联想拼接 ${entry.frameCount} 屏并解析代码…` : entry.problem.editor?.coverage === "complete" ? "题面与编辑器已收录，正在解题。" : "正在解题…";
     run.entries.set(entry.id, { ...entry, phase: "solving", error: undefined, needsMore: undefined });
     publish(run);
     void solveEntry(run, entry, controller);
@@ -318,11 +390,12 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
     let needsMore = false;
     try {
       if (!run.key) throw new Error("请设置 OpenAI 密钥后重试。");
-      const value = await analyzeRequest("/api/solve-recognized", run.key, {
-        number, title, titleSource: entry.problem.titleSource, statement: transcript, summary, kind, options,
-        template: sections.template || undefined, editor,
-        allowPartial: entry.partialAnswer || undefined,
-      }, controller.signal);
+      const value = entry.readingCode ? await explainSource(entry, run.key, controller.signal)
+        : await analyzeRequest("/api/solve-recognized", run.key, {
+          number, title, titleSource: entry.problem.titleSource, statement: transcript || sections.template, summary, kind, options,
+          template: sections.template || undefined, editor,
+          allowPartial: entry.partialAnswer || undefined,
+        }, controller.signal);
       if (activeRun.current !== run || controller.signal.aborted) return;
       const recognizedAnswer = isAnswer(value) && (value.kind ?? "algorithm") === kind;
       needsMore = recognizedAnswer && value.status === "unreadable" && kind === "algorithm";
@@ -330,11 +403,13 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
         throw new Error(isAnswer(value) && value.message ? value.message : "未收到完整答案，可以重新解题。");
       }
       const latest = run.entries.get(entry.id) ?? entry;
-      const answer = { ...value, kind, options, title, statement: latest.statementTranscript, summary: summary || value.summary };
-      run.entries.set(entry.id, { ...latest, phase: "solved", collection: undefined, answer });
+      const answer = entry.readingCode ? value : { ...value, kind, options, title, statement: latest.statementTranscript || sections.template, summary: summary || value.summary };
+      const problem = entry.readingCode ? { ...latest.problem, title: answer.title, summary: answer.summary } : latest.problem;
+      run.entries.set(entry.id, { ...latest, problem, phase: "solved", collection: undefined, answer });
+      run.undo = undefined;
       if (run.running) run.hold = { id: crypto.randomUUID() };
       run.message = run.running ? entryMessage({ ...latest, phase: "solved" }) : "扫描已结束。";
-      callbacks.current.onVoiceEvent({ type: "solved", entryId: entry.id, question: latest.problem, answer });
+      if (!entry.readingCode) callbacks.current.onVoiceEvent({ type: "solved", entryId: entry.id, question: latest.problem, answer });
     } catch (error) {
       if (activeRun.current === run && !controller.signal.aborted) {
         const latest = run.entries.get(entry.id) ?? entry;
@@ -354,133 +429,210 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
     const run = activeRun.current;
     const entry = run?.entries.get(id);
     if (run?.key && !run.blockedKey && entry?.phase === "failed" && (!run.running || entry.id === run.currentId) && !isBusy()) {
-      startSolving(run, entry);
+      if (run.running) solveCurrent(run, entry);
+      else startSolving(run, entry);
     }
   }
 
-  function beginEditor(run: Run, entry: ScanEntry) {
+  function solveCurrent(run: Run, entry: ScanEntry) {
+    if (entry.problem.kind !== "algorithm") {
+      if (hasChoiceInput(entry.problem)) solveReadyQuestion(run, entry);
+      return;
+    }
     const collection = entry.editorCollection ?? startEditorCollection();
-    run.entries.set(entry.id, { ...finalizeEntryStatement(entry), phase: "collecting", error: undefined, needsMore: undefined,
-      partialAnswer: entry.problem.status !== "detected", editorCollection: collection });
-    run.message = collectionMessage(collectionProgress(collection.frames), "editor");
+    if (entry.readingCode) {
+      if (!entry.readFrames?.length) {
+        run.message = "请先收录画面。";
+        return;
+      }
+      if (entry.answer) {
+        run.entries.set(entry.id, { ...entry, phase: "solved" });
+        run.hold = { id: crypto.randomUUID() };
+        run.undo = undefined;
+        run.message = "已返回当前代码的解析。";
+        return;
+      }
+      startSolving(run, entry);
+      return;
+    }
+    // Clicking "确认到底" confirms the tail only. It never fills an unseen line.
+    const coverage = editorCoverage(collection, true);
+    const template = editorTemplate(collection);
+    if (editorGapMessage(collection) || coverage === "partial" || (run.target === "editor" && !collection.frames) ||
+        (!entry.statementTranscript.trim() && !template.trim())) {
+      run.message = editorGapMessage(collection) || "请拍清编辑器行号和代码，或点「扫本题」补充题意。";
+      return;
+    }
+    const problem: Recognition = { ...entry.problem, editor: { mode: collection.mode, coverage },
+      sections: { ...entry.problem.sections, template } };
+    solveReadyQuestion(run, { ...entry, problem, partialAnswer: entry.problem.status !== "detected" });
+  }
+
+  function appendCode(holdId: string) {
+    const run = activeRun.current;
+    const entry = run?.currentId ? run.entries.get(run.currentId) : undefined;
+    if (!run?.running || !entry?.readingCode || entry.phase !== "solved" || run.hold?.id !== holdId || isBusy()) return;
+    run.hold = undefined;
+    // Keep the previous explanation until a changed frame is accepted. A
+    // duplicate page or an accidental click can return without another request.
+    run.entries.set(entry.id, { ...entry, phase: "collecting" });
+    run.message = run.imagesOnly ? "已保留原代码，请选择下一张图片。" : "已保留原代码，翻页或点「加录代码」补充本题。";
     publish(run);
   }
 
-  function completeEditor(run: Run, entry: ScanEntry, collection: EditorCollection, coverage: EditorCoverage) {
-    const problem: Recognition = { ...entry.problem,
-      editor: { mode: collection.mode, coverage },
-      sections: { ...entry.problem.sections, template: editorTemplate(collection) },
-    };
-    solveReadyQuestion(run, { ...entry, problem, editorCollection: collection,
-      partialAnswer: entry.partialAnswer || coverage !== "complete" });
-  }
-
-  function skipEditor() {
-    const run = activeRun.current;
-    const entry = run?.currentId ? run.entries.get(run.currentId) : undefined;
-    if (!run?.running || !run.key || run.blockedKey || entry?.phase !== "collecting" ||
-        !entry.editorCollection || entry.editorCollection.frames || isBusy()) return;
-    completeEditor(run, entry, entry.editorCollection, "not_visible");
-  }
-
-  function finishCurrentCollection(trigger: "end" | "display" = "end") {
-    const run = activeRun.current;
-    const entry = run?.currentId ? run.entries.get(run.currentId) : undefined;
-    if (!run?.running || !run.key || run.blockedKey || entry?.phase !== "collecting" || isWorkflowBusy()) return;
-    if (run.checking) return;
-    if (entry.problem.kind !== "algorithm") {
-      if (!hasChoiceInput(entry.problem)) {
-        run.message = "请继续收录题干和全部选项，再点「开始解题」。";
-        publish(run);
-        return;
-      }
-      solveReadyQuestion(run, entry);
-      return;
-    }
-    if (!entry.editorCollection) {
-      beginEditor(run, entry);
-      return;
-    }
-    const { editorCollection } = entry;
-    if (trigger === "end" && !editorCollection.frames) return;
-    const coverage = editorCoverage(editorCollection, trigger === "end");
-    completeEditor(run, entry, editorCollection, coverage);
-  }
-
-  function handleCaptureRequest(request: CaptureRequest) {
+  function handleCaptureRequest(request: CaptureRequest & { expired?: boolean }) {
     const run = activeRun.current;
     if (request.action === "next_question") {
       nextQuestion(request.id);
       return;
     }
-    const control = run?.captureControl;
-    if (!run?.running || run.blockedKey || control?.id !== request.id) return;
-    const entry = run.currentId ? run.entries.get(run.currentId) : undefined;
-    if (entry?.phase === "failed" && control.entryId === entry.id) {
-      if (run.checking) { run.pendingCapture = request; return; }
-      if ("scanId" in request) {
-        if (request.scanId !== control.scanId || request.action !== "scan_editor" || entry.problem.kind !== "algorithm") return;
-        beginEditor(run, entry);
-      } else {
-        retry(entry.id);
-        return;
-      }
-    }
-    if ("scanId" in request) {
-      if (request.scanId !== control.scanId || request.scanId === run.manualCapture?.scanId ||
-          request.action !== (control.target === "statement" ? "scan_statement" : "scan_editor")) return;
-      run.manualCapture = request;
-      publish(run);
+    if (request.action === "append_code") {
+      appendCode(request.id);
       return;
     }
-    if (!control.canAdvance || run.currentId !== control.entryId ||
-        request.action !== (control.target === "statement" ? "finish_statement" : "solve_editor")) return;
-    if (run.checking) {
-      run.pendingCapture = request;
+    const control = run?.captureControl;
+    if (!run?.running || run.blockedKey || !control || control.id !== request.id ||
+        ("scanId" in request && request.scanId !== control.scanId) || run.manualCapture) return;
+    const entry = run.currentId ? run.entries.get(run.currentId) : undefined;
+    if (run.readingCode && (request.action === "scan_statement" || request.action === "finish_statement")) return;
+    if (run.imagesOnly && (request.action === "scan_editor" || request.action === "toggle_auto")) return;
+    // Consume each click exactly once, even when it cannot be acted on.
+    if (request.expired || isBusy()) {
+      run.message = request.expired ? "点击已超时，未拍摄。请重新点击。" : "仍在处理上一屏，请稍后重新点击。";
+    } else if (request.action === "scan_statement" || request.action === "scan_editor") {
+      const target = request.action === "scan_editor" ? "editor" : "statement";
+      if (target === "editor" && entry && entry.problem.kind !== "algorithm") return;
+      // Do not change the current target until the camera has taken this shot.
+      run.manualCapture = request;
+      run.message = run.readingCode ? "正在收录本屏…" : target === "editor" ? "正在拍摄编辑器，请保持行号可见。" : "正在拍摄本题，请保持画面稳定。";
+      publish(run);
+      return;
+    } else if (request.action === "toggle_auto") {
+      run.autoContinue = !run.autoContinue;
+      run.message = !run.autoContinue ? "自动续扫已关闭，点击按钮逐屏收录。"
+        : entry ? "自动续扫已开启，仅追加到本题。" : "自动续扫已开启，先点击拍摄首屏。";
+    } else if (request.action === "undo_frame") {
+      if (run.undo && run.undo.entry.id === entry?.id) {
+        const removed = entry.readFrames?.at(-1);
+        if (removed) {
+          run.previewReads.get(removed)?.abort();
+          run.previewReads.delete(removed);
+        }
+        run.entries.set(entry.id, run.undo.entry);
+        run.target = run.undo.target;
+        run.undo = undefined;
+        run.reviews.clear();
+        run.autoContinue = false;
+        run.message = "已撤销上一屏并暂停续扫。调整画面后点击补拍。";
+      }
+    } else if (entry && control.canAdvance) {
+      if (request.action === "finish_statement" && entry.problem.kind === "algorithm" && entry.phase !== "failed") {
+        run.target = "editor";
+        run.message = "请拍清行号和对应代码。";
+      } else {
+        solveCurrent(run, entry);
+      }
     } else {
-      finishCurrentCollection("display");
+      run.message = control.editorGap || (run.readingCode ? "请先收录画面。" : "请补充本题内容后再解题。");
     }
-  }
-
-  function finishManualScan(scanId: string) {
-    const run = activeRun.current;
-    if (!run?.running || run.captureControl?.scanId !== scanId) return;
-    run.manualCapture = undefined;
-    run.captureControl.scanId = crypto.randomUUID();
+    run.captureControl = undefined;
     publish(run);
   }
 
-  async function scanFrame(photo: Blob, manual: boolean, expectedEntryId?: string | null): Promise<FrameOutcome | null> {
+  function click(action: CaptureClick) {
+    const control = activeRun.current?.captureControl;
+    if (!control?.scanId) return;
+    handleCaptureRequest({ action, id: control.id, scanId: control.scanId });
+  }
+
+  function finishManualScan(scanId: string, error?: string) {
     const run = activeRun.current;
-    if (!run?.running || !run.key || run.hold || isBusy() || (run.blockedKey && !manual) ||
+    if (!run?.running || run.manualCapture?.scanId !== scanId) return;
+    run.manualCapture = undefined;
+    if (error) run.message = error;
+    run.captureControl = undefined;
+    publish(run);
+  }
+
+  async function addCodeImage(photo: Blob) {
+    const run = activeRun.current;
+    const control = run?.captureControl;
+    if (!run?.readingCode || !run.imagesOnly || !control?.scanId || control.busy || isBusy()) return null;
+    const manual: ManualCaptureRequest = { action: "scan_editor", id: control.id, scanId: control.scanId };
+    run.manualCapture = manual;
+    return scanFrame(photo, manual, run.currentId);
+  }
+
+  async function scanFrame(photo: Blob, manual: ManualCaptureRequest | undefined, expectedEntryId?: string | null): Promise<FrameOutcome | null> {
+    const run = activeRun.current;
+    if (!run?.running || !run.key || run.hold || isBusy() || run.blockedKey ||
+      (manual ? manual.scanId !== run.manualCapture?.scanId : !run.autoContinue || !run.currentId || !!run.manualCapture) ||
       (expectedEntryId !== undefined && run.currentId !== expectedEntryId)) return null;
 
     const controller = new AbortController();
     const key = run.key;
     run.checking = controller;
     const previousEntry = run.currentId ? run.entries.get(run.currentId) : undefined;
-    const editorEntry = previousEntry?.phase === "collecting" && previousEntry.editorCollection ? previousEntry : undefined;
-    if (manual || previousEntry?.phase !== "failed") {
-      run.message = editorEntry ? "正在收录编辑器新画面…" : previousEntry ? "正在收录本题新画面…" : "正在识别题目…";
-    }
+    const previousTarget = run.target;
+    const editor = run.readingCode || (manual ? manual.action === "scan_editor" : previousTarget === "editor");
+    run.target = editor ? "editor" : "statement";
+    run.message = run.readingCode ? "正在收录画面和文字…" : editor ? "正在核对行号和代码…" : previousEntry ? "正在补拍本题…" : "正在识别题目…";
     publish(run);
 
     try {
-      const preview = sourcePhotoPreview(photo);
-      if (editorEntry) {
-        void preview.then(image => {
-          const entry = run.entries.get(editorEntry.id);
-          if (image && activeRun.current === run && run.checking === controller && !controller.signal.aborted && entry) {
-            run.entries.set(entry.id, { ...entry, editorPhoto: image });
-            publish(run);
+      const preview = sourcePhotoPreview(photo, run.readingCode);
+      if (run.readingCode) {
+        if ((previousEntry?.frameCount ?? 0) >= maxReadFrames) {
+          run.message = "本段已满，请先解析或撤销一屏。";
+          return "ignored";
+        }
+        // Release the camera promptly even if an automatic capture's OCR
+        // is slow. Each captured photo is immediately usable for analysis.
+        const detection = analyzeRequest("/api/detect?part=editor&mode=read", key, photoForm(photo), controller.signal)
+          .catch(error => ({ error }));
+        const image = await preview;
+        const pending = Symbol("image-ready");
+        const value = image ? await Promise.race([detection,
+          new Promise<typeof pending>(resolve => setTimeout(() => resolve(pending), 200))]) : await detection;
+        if (activeRun.current !== run || !run.running || controller.signal.aborted || run.checking !== controller) return null;
+        if (!manual && isObject(value) && value.error instanceof Error) throw value.error;
+        // Older recognitions may have enriched the entry during this capture.
+        const base = previousEntry ? run.entries.get(previousEntry.id)! : newEditorEntry(true);
+        const update = collectReadFrame(base, value, image, !!manual || value === pending);
+        run.message = update.message;
+        if (update.pause) run.autoContinue = false;
+        if (update.outcome === "detected") {
+          if (previousEntry) run.undo = { entry: base, target: "editor" };
+          run.currentId = update.entry.id;
+          run.entries.set(update.entry.id, update.entry);
+          run.captureControl = undefined;
+          if (value === pending) {
+            if (!update.pause) run.message = `已收录 ${update.entry.frameCount} 屏。可继续加录或直接解析。`;
+            const frame = update.entry.readFrames!.at(-1)!;
+            run.previewReads.set(frame, controller);
+            void detection.then(result => {
+              if (!run.previewReads.delete(frame) || controller.signal.aborted || activeRun.current !== run ||
+                  !run.running || run.currentId !== base.id) return;
+              const current = run.entries.get(base.id);
+              const enriched = current && enrichReadFrame(current, frame, result);
+              if (!current || !enriched) return;
+              run.entries.set(base.id, enriched.entry);
+              if (run.undo) {
+                const undo = enrichReadFrame(run.undo.entry, frame, result);
+                if (undo) run.undo.entry = undo.entry;
+              }
+              if (!run.checking && !run.manualCapture && current.readFrames?.at(-1) === frame) run.message = enriched.message;
+              publish(run);
+            });
           }
-        });
+        }
+        return update.outcome;
       }
       const review = async (scope: string, conflicts: Conflict[]) => {
         const decisions = await chooseConflicts(scope, conflicts, run.reviews, async pending => {
           const crop = await conflictPhoto(photo, pending.map(c => c.box!));
           if (!crop || controller.signal.aborted) return;
-          const part = editorEntry ? "editor-review" : "statement-review";
+          const part = editor ? "editor-review" : "statement-review";
           try {
             const result = await analyzeRequest("/api/detect?part=" + part + "&n=" + pending.length, key, photoForm(crop), controller.signal);
             return isObject(result) ? result.items : undefined;
@@ -493,29 +645,36 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
         if (controller.signal.aborted || run.checking !== controller) throw new Error("扫描已取消。");
         return decisions;
       };
-      const path = editorEntry ? "/api/detect?part=editor" : previousEntry
+      const path = editor ? "/api/detect?part=editor" : previousEntry
         ? "/api/detect?part=statement&locate=1&current=" + previousEntry.problem.kind
         : "/api/detect?part=statement&collect=1";
       const [value, image] = await Promise.all([analyzeRequest(path, key, photoForm(photo), controller.signal), preview]);
       if (activeRun.current !== run || !run.running || controller.signal.aborted) return null;
-      if (editorEntry) {
-        run.blockedKey = false;
-        return await acceptEditorFrame(run, run.entries.get(editorEntry.id) ?? editorEntry, value, review);
-      }
-      const recognition = readRecognition(value, previousEntry?.problem.kind);
-      if (!recognition) throw new Error("未收到有效的题目识别结果。");
       run.blockedKey = false;
-      if (recognition.status !== "detected" && recognition.status !== "partial") {
-        run.message = previousEntry ? "本帧没有读到新的题面，继续收录本题。"
-          : recognition.message || "未识别到完整题目。可以靠近题面并手动扫描题面。";
-        return recognition.status === "unreadable" ? "unreadable" : "ignored";
+      let outcome: FrameOutcome;
+      if (editor) {
+        outcome = await acceptEditorFrame(run, previousEntry, value, review);
+      } else {
+        const recognition = readRecognition(value, previousEntry?.problem.kind);
+        if (!recognition) throw new Error("未收到有效的题目识别结果。");
+        if (recognition.status !== "detected" && recognition.status !== "partial") {
+          run.message = "未读到清晰题面。请等滚动停止，避开反光后再点「扫本题」。";
+          return recognition.status === "unreadable" ? "unreadable" : "ignored";
+        }
+        if (!manual && previousEntry && needsConfirmation(previousEntry.problem, recognition)) {
+          run.autoContinue = false;
+          run.message = "画面可能换题，已暂停且未合并。仍是本题请点「扫本题」，否则点「下一题」。";
+          return "ignored";
+        }
+        outcome = await acceptRecognition(run, recognition, review);
       }
-
-      const outcome = await acceptRecognition(run, recognition, review);
       if (activeRun.current !== run || run.checking !== controller || controller.signal.aborted) return null;
       const accepted = run.currentId ? run.entries.get(run.currentId) : undefined;
-      if (image && outcome === "detected" && accepted && !accepted.statementPhoto) {
-        run.entries.set(accepted.id, { ...accepted, statementPhoto: image });
+      if (accepted && accepted !== previousEntry && outcome === "detected") {
+        if (previousEntry) run.undo = { entry: previousEntry, target: previousTarget };
+        if (image) run.entries.set(accepted.id, editor ? { ...accepted, editorPhoto: image } : { ...accepted, statementPhoto: image });
+        // A stale remote solve/undo click must not apply to a newer set of frames.
+        run.captureControl = undefined;
       }
       return outcome;
     } catch (error) {
@@ -528,32 +687,45 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
     } finally {
       if (run.checking === controller) {
         run.checking = null;
-      }
-      if (!run.checking) {
-        const request = run.pendingCapture;
-        run.pendingCapture = undefined;
-        if (request) handleCaptureRequest(request);
+        if (manual) {
+          run.manualCapture = undefined;
+          run.captureControl = undefined;
+        }
       }
       publish(run);
     }
   }
 
-  async function acceptEditorFrame(run: Run, entry: ScanEntry, value: unknown, review: Review): Promise<FrameOutcome> {
-    if (isObject(value) && (value.status === "unreadable" || value.status === "not_visible")) {
-      run.message = typeof value.message === "string" && value.message ? value.message : "本屏未新增编辑器行，可在展示端对照原图。";
+  async function acceptEditorFrame(run: Run, existing: ScanEntry | undefined, value: unknown, review: Review): Promise<FrameOutcome> {
+    if (isObject(value) && value.unnumbered === true) {
+      run.message = "解题模式必须拍清编辑器的实际行号。";
       return "unreadable";
     }
-    if (!isObject(value) || value.status !== "visible" ||
-        typeof value.firstLine !== "number" || !Number.isSafeInteger(value.firstLine) ||
-        typeof value.lastLine !== "number" || !Number.isSafeInteger(value.lastLine) || !entry.editorCollection) return "ignored";
-
-    const rows = readEditorRows(value.rows);
-    if (!rows?.length) return "ignored";
+    // Visible numbers beyond the captured code are evidence of a gap, never blank rows.
+    if (existing && isObject(value) && value.status === "unreadable" &&
+        typeof value.firstLine === "number" && Number.isSafeInteger(value.firstLine) && value.firstLine > 0 &&
+        typeof value.lastLine === "number" && Number.isSafeInteger(value.lastLine) && value.lastLine >= value.firstLine) {
+      const prior = existing.editorCollection ?? startEditorCollection();
+      if (value.lastLine > (prior.observedThrough ?? prior.rows.at(-1)?.line ?? 0)) {
+        const collection = { ...prior, observedThrough: value.lastLine, endLine: undefined };
+        run.entries.set(existing.id, { ...existing, editorCollection: collection, phase: "collecting", error: undefined, needsMore: undefined });
+        run.message = editorGapMessage(collection);
+        return "detected";
+      }
+    }
+    const rows = isObject(value) ? readLocatedRows(value.rows) : [];
+    if (!isObject(value) || value.status !== "visible" || !rows.length ||
+        typeof value.firstLine !== "number" || !Number.isSafeInteger(value.firstLine) || value.firstLine < 1 ||
+        typeof value.lastLine !== "number" || !Number.isSafeInteger(value.lastLine) || value.lastLine < value.firstLine) {
+      run.message = "未对上实际行号，已保留原收录。请将行号和整行代码一起拍清，再点「扫编辑器」。";
+      return "unreadable";
+    }
+    const entry = existing ?? newEditorEntry(false);
     const mode = editorModes.find(candidate => candidate === value.mode) ?? "unknown";
-    const prior = entry.editorCollection;
-    const conflicts = editorConflicts(prior.rows, readLocatedRows(value.rows));
+    const prior = entry.editorCollection ?? startEditorCollection();
+    const conflicts = editorConflicts(prior.rows, rows);
     const accepted = await review(entry.id, conflicts);
-    if (activeRun.current !== run || !run.running || run.checking?.signal.aborted || run.currentId !== entry.id) return "ignored";
+    if (activeRun.current !== run || !run.running || !run.checking || run.checking.signal.aborted || run.currentId !== (existing?.id ?? null)) return "ignored";
     const decisions = new Map(conflicts.map(c => [c.line!, c]));
     const base = accepted.size ? { ...prior, rows: prior.rows.map(row => {
       const change = decisions.get(row.line);
@@ -564,12 +736,15 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
       firstLine: value.firstLine, lastLine: value.lastLine, rows: safeRows, mode, atEnd: value.atEnd === true,
     });
     if (accepted.size && collection.frames === prior.frames) collection = { ...collection, frames: prior.frames + 1 };
-    if (collection === entry.editorCollection) return "ignored";
-
-    run.entries.set(entry.id, { ...entry, editorCollection: collection });
-    if (collection.frames !== entry.editorCollection.frames) {
-      run.message = collectionMessage(collectionProgress(collection.frames), "editor");
+    if (collection === prior) {
+      run.message = editorGapMessage(prior) || (prior.frames ? "本屏没有新增可核对的代码行。" : "未读到有效行号，请重新拍摄。");
+      return "ignored";
     }
+    run.currentId = entry.id;
+    run.entries.set(entry.id, { ...entry, phase: "collecting", error: undefined, needsMore: undefined,
+      editorCollection: collection });
+    run.message = editorGapMessage(collection) ||
+      `已核对第 1–${collection.rows.length} 行。请确认已拍到最后一行，或继续下滚补拍。`;
     return "detected";
   }
 
@@ -612,21 +787,21 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
     }
     const options = mergeChoiceOptions(previous.options, frame.options);
     const complete = previous.status === "detected" || frame.status === "detected";
-    const newTitle = previous.titleSource === "statement" && frame.title.trim() && !frame.titleSource;
+    const newTitle = previous.titleSource === "statement" && frame.title.trim() && (!frame.titleSource || !previous.statement);
     const number = previous.number || frame.number;
     const changed = statement !== entry.statementTranscript || options !== previous.options || newTitle ||
       number !== previous.number || (complete && previous.status !== "detected") ||
       questionSections.some(key => sections[key] !== previous.sections[key]);
     if (!changed) {
-      run.message = entry.phase === "failed" ? entryMessage(entry) : "本屏已收录，继续翻页即可。";
+      run.message = entry.phase === "failed" ? entryMessage(entry) : "本屏已收录，无需重复拍摄。";
       return "detected";
     }
     const problem: Recognition = { ...previous, number, statement, sections, options,
-      title: newTitle ? frame.title : previous.title, titleSource: newTitle ? undefined : previous.titleSource,
+      title: newTitle ? frame.title : previous.title, titleSource: newTitle ? frame.titleSource : previous.titleSource,
       status: complete ? "detected" : "partial", continuation: complete ? "none" : frame.continuation,
       missing: complete ? [] : frame.missing };
     saveCollection(run, { ...entry, problem, statementTranscript: statement, phase: "collecting",
-      error: undefined, needsMore: undefined, editorCollection: undefined }, (entry.collection?.frames ?? 1) + 1);
+      error: undefined, needsMore: undefined }, (entry.collection?.frames ?? 0) + 1);
     return "detected";
   }
 
@@ -639,12 +814,32 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
   }
 
   return {
-    snapshot, start, stop, resume, nextQuestion, pauseDetection, replaceKey, scanFrame, retry, isBusy, isWorkflowBusy,
-    finishManualScan, finishCurrentCollection, skipEditor, handleCaptureRequest,
+    snapshot, start, stop, reset, resume, appendCode, addCodeImage, nextQuestion, pauseDetection, replaceKey, scanFrame, retry, isBusy, isWorkflowBusy,
+    finishManualScan, click, handleCaptureRequest,
   };
 }
 
-function finalizeEntryStatement(entry: ScanEntry): ScanEntry {
+function newEditorEntry(readingCode: boolean): ScanEntry {
+  const sections = Object.fromEntries(questionSections.map(section => [section, ""])) as QuestionSections;
+  return { id: crypto.randomUUID(), historyId: crypto.randomUUID(), savedAt: Date.now(), historyVersion: 0,
+    phase: "collecting", statementTranscript: "", readingCode: readingCode || undefined,
+    problem: { kind: "algorithm", status: "partial", sections, options: [], number: "", title: readingCode ? "代码片段" : "编辑器题目",
+      titleSource: "statement", statement: "", identity: "", summary: "", message: "", missing: [], continuation: "unknown" } };
+}
+
+// A different heading is a reason to pause automatic merging, never to change the question.
+function needsConfirmation(previous: Recognition, frame: Recognition) {
+  if (!previous.statement || previous.statement.trim() === frame.statement.trim()) return false;
+  if (previous.number && frame.number && !sameQuestionNumber(previous.number, frame.number)) return true;
+  if (continuesQuestion([previous], frame)) return false;
+  if (!previous.titleSource && !frame.titleSource && previous.title && frame.title) {
+    return plainTitle(previous.title) !== plainTitle(frame.title);
+  }
+  return previous.status === "detected" && frame.status === "detected" && !previous.statement.includes(frame.statement.trim());
+}
+
+function finalizeEntry(entry: ScanEntry): ScanEntry {
+  if (entry.readingCode && entry.answer && entry.phase === "collecting") return { ...entry, phase: "solved" };
   if (entry.problem.kind !== "algorithm" || !entry.statementTranscript) return entry;
   const transcript = finalizeStatementTranscript(entry.statementTranscript);
   if (!transcript || transcript === entry.statementTranscript) return entry;
@@ -673,6 +868,11 @@ function mergeChoiceOptions(previous: ChoiceOption[], observed: ChoiceOption[]) 
 }
 
 function entryMessage(entry: ScanEntry) {
+  if (entry.readingCode) {
+    if (entry.phase === "solved") return "解析完成，可查看拼接稿、核对原屏或继续加录。";
+    if (entry.phase === "failed") return "解析未完成。可补录代码或重新解析。";
+    return entry.phase === "solving" ? "正在解析代码…" : "正在收录代码，可以继续翻页。";
+  }
   if (entry.phase === "collecting") return "正在收录本题，可以继续翻页。";
   if (entry.phase === "solved") return entry.partialAnswer ? "解题完成。答案基于已收录内容，点「下一题」切换。" : "解题完成。点「下一题」切换。";
   if (entry.phase === "failed") {
@@ -688,7 +888,13 @@ function saveCollection(run: Run, entry: ScanEntry, frames: number) {
   run.message = collectionMessage(collectionProgress(frames));
 }
 
+function cancelPreviews(run: Run) {
+  for (const controller of run.previewReads.values()) controller.abort();
+  run.previewReads.clear();
+}
+
 function release(run: Run) {
+  cancelPreviews(run);
   run.checking?.abort();
   run.solving?.abort();
 }
