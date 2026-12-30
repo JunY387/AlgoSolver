@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
-import Link from "next/link";
-import { ArrowLeft, AudioLines } from "lucide-react";
+import { AudioLines } from "lucide-react";
+import BackToHome from "../back-to-home";
 import Practice from "./practice";
 import styles from "./relay.module.css";
 
@@ -18,9 +18,7 @@ export default function RelayPage() {
             <span><AudioLines size={25} aria-hidden="true" /></span>
             Relay
           </div>
-          <Link href="/" className={styles.back}>
-            <ArrowLeft size={17} aria-hidden="true" />返回首页
-          </Link>
+          <BackToHome className={styles.back} />
         </div>
       </header>
       <main className={styles.main}>

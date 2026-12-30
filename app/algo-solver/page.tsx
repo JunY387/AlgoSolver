@@ -2,11 +2,11 @@
 
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
-import Link from "next/link";
 import {
-  ArrowLeft, Camera, Check, CircleAlert, Clipboard, Download, History, ImagePlus,
+  Camera, Check, CircleAlert, Clipboard, Download, History, ImagePlus,
   KeyRound, LoaderCircle, Monitor, ScanLine, Terminal, Volume2, X,
 } from "lucide-react";
+import BackToHome from "../back-to-home";
 import { normalizePhoto } from "../camera";
 import { sourcePhotoPreview } from "../source-photo";
 import Scanner, { enterScannerFullscreen, leaveScannerFullscreen } from "../scanner";
@@ -558,7 +558,7 @@ export default function AlgoSolver() {
           <main className={`workspace${view === "answer" ? " answer-workspace" : ""}`}>
             {view === "home" && (
               <>
-                <Link className="solver-back" href="/"><ArrowLeft size={16} aria-hidden="true" />返回首页</Link>
+                <BackToHome className="solver-back" />
                 <div className="intro"><h1>相机解题</h1><p>开始扫描后，自动识别算法题、单选题和多选题，并在相机旁显示解答。</p></div>
                 <section className="panel start-panel" aria-labelledby="start-heading">
                   <div className="start-icon" aria-hidden="true"><Camera size={35} strokeWidth={1.5} /></div>

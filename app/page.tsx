@@ -1,4 +1,3 @@
-import Link from "next/link";
 import { ArrowRight } from "lucide-react";
 import styles from "./home.module.css";
 
@@ -33,7 +32,7 @@ export default function Home() {
         </header>
         <nav className={styles.tools} aria-label="选择练习">
           {tools.map(tool => (
-            <Link key={tool.href} href={tool.href} className={`${styles.tool} ${tool.theme}`}>
+            <a key={tool.href} href={tool.href} className={`${styles.tool} ${tool.theme}`}>
               <div className={styles.art} aria-hidden="true" />
               <div className={styles.copy}>
                 <div>
@@ -42,7 +41,7 @@ export default function Home() {
                 </div>
                 <span className={styles.arrow}><ArrowRight size={21} aria-hidden="true" /></span>
               </div>
-            </Link>
+            </a>
           ))}
         </nav>
       </div>
