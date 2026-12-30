@@ -1,12 +1,12 @@
 import type { Metadata } from "next";
 import { AudioLines } from "lucide-react";
 import BackToHome from "../back-to-home";
-import Practice from "./practice";
+import RelayRoom from "./room";
 import styles from "./relay.module.css";
 
 export const metadata: Metadata = {
-  title: "Relay · 英语模拟面试",
-  description: "听英文提问，练习系统设计、代码追问、个人经历和小组讨论。",
+  title: "Relay · 模拟面试",
+  description: "本机实时转写、模拟面试参考回答和英文语音练习。",
 };
 
 export default function RelayPage() {
@@ -21,12 +21,7 @@ export default function RelayPage() {
           <BackToHome className={styles.back} />
         </div>
       </header>
-      <main className={styles.main}>
-        <h1>英语模拟面试</h1>
-        <p>选择一个场景，听完英文提问后试着用英语回答，再听下一句。</p>
-        <Practice />
-        <p className={styles.note}>仅供模拟练习。播放预录语音时不会打开麦克风或录制回答。</p>
-      </main>
+      <RelayRoom />
     </div>
   );
 }

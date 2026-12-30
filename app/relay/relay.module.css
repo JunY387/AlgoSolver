@@ -17,6 +17,7 @@
   margin: auto;
   padding-inline: max(24px, env(safe-area-inset-left)) max(24px, env(safe-area-inset-right));
 }
+.bar { max-width: 1140px; }
 
 .bar, .actions, .progress, .brand, .back, .page button, .scenes {
   display: flex;

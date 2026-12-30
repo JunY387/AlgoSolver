@@ -7,13 +7,30 @@
 | `/` | 选择 Algo Solver 或 Relay |
 | `/algo-solver` | 拍照解题、历史记录和双设备配对 |
 | `/display` | 接收 Algo Solver 的答案 |
-| `/relay` | 系统设计、代码追问、个人经历和小组讨论的英文语音练习 |
+| `/relay` | Windows 本机实时练习和英文语音题库 |
 
-## Relay · 英语模拟面试
+## Relay · Windows 本机实时练习
 
-选择一个场景，播放英文问题，试着用英语回答后点「下一句」。练习页只播放预录语音，不申请麦克风权限，也不调用模型。仅用于模拟练习。
+首次安装需要 64 位 Python 3.10 和 Node.js 22.13 或更高版本。在 AlgoSolver 目录中运行以下命令。已有 Node 依赖可以跳过第一步。
 
-`vendor/relay/` 保存了 [Relay 0.6.7 的源码](https://github.com/UTSGJohnsonSong/relay-mac-beta/tree/54e6ed17946b37fe6da016cd4effd0ca601e70f3)，不含安装包、校验文件和 GitHub 工作流。`app/relay/` 将其中的 `Resources/Practice.html` 适配为独立的浏览器页面。开发和构建时会从仓库内复制语音到 `public/relay/`，无需额外克隆仓库、安装 Xcode 或启动第二个进程。原生收音、实时转写和悬浮提词仍需使用 Mac 客户端。
+```powershell
+npm ci
+npm run relay:setup
+npm run dev
+```
+
+安装脚本会在 `work/relay-windows/venv` 创建独立环境，在 Hugging Face 的本机缓存中准备 Whisper large-v3-turbo 和 Qwen3-4B-Instruct-2507。两个模型共约 9.7 GB，另需为 Python 依赖预留空间。建议使用 16 GB 显存的 NVIDIA 显卡。没有 CUDA 时改用 CPU，内存占用和延迟会增加。
+
+日常只需运行 `npm run dev`，再打开 [Relay](http://127.0.0.1:5173/relay)。网页使用 5173 端口，本机语音服务只监听 127.0.0.1 的 8766 端口。停止开发服务器也会结束本机服务。
+
+1. **样例测试** 会将一段内置英语语音按原速送入转写和回答流程，无需打开音频设备。
+2. **系统声音** 选择实际播放语音的 Windows 输出设备，会收录该设备上所有应用的声音。需要练习口述问题时选择 **麦克风**。更换设备后用「刷新设备」重新选择。
+3. 设置转写和回答语言，点击 **开始收音**。首次加载模型需要几秒，等到「正在收音」再开始说话。转写按停顿分段。提问和追问会自动触发回答，也可在收音时点击未识别为问题的句子。
+4. 点击 **停止收音** 或离开页面即可结束。页面保留本轮最近 80 句，点击「清空记录」、开始下一轮或刷新可清除。服务不保存录音、转写和回答文件，空闲约两分钟后释放模型。
+
+只用于模拟面试，收音前请取得参与者同意。模型在本机运行，不需要 API 密钥。实时功能只在本机开发地址启用。其他地址仍可打开 **语音题库**，练习系统设计、代码追问、个人经历和小组讨论。
+
+`vendor/relay/` 保存了 [Relay 0.6.7 的源码](https://github.com/UTSGJohnsonSong/relay-mac-beta/tree/54e6ed17946b37fe6da016cd4effd0ca601e70f3)。`app/relay/` 包含网页界面，`scripts/relay_windows/` 通过 WASAPI 采集声音、调用模型，并复用原版题库。运行离线单测可用 `work\relay-windows\venv\Scripts\python.exe -B -m unittest discover -s scripts/relay_windows`。
 
 ## Algo Solver · 拍照解题
 
