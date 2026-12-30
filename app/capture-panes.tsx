@@ -81,7 +81,7 @@ export default function CapturePanes({ stage, title, statement, statementPhoto, 
       ) : (
         <Pane label="编辑器收录" photo={editorPhoto} photoLabel="当前编辑器实拍原图"
           contentKey={JSON.stringify([rows, legacyCode, collectingEditor])}>
-          {rows.length ? <EditorLines rows={rows} /> : legacyCode?.trim()
+          {rows.length ? <EditorLines rows={rows} allowGaps /> : legacyCode?.trim()
             ? <pre className="display-solution"><GuidedCode text={legacyCode} /></pre>
             : <p>{collectingEditor ? "正在收录编辑器，已核对 0 行。" : "等待收录编辑器。"}</p>}
         </Pane>

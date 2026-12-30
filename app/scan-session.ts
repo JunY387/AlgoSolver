@@ -39,6 +39,7 @@ export type Answer = {
   selectedOptions?: string[];
   spokenOptions?: ChoiceOption[];
   editor?: AnswerEditor;
+  editorRows?: EditorCollection["rows"];
   title: string;
   statement: string;
   summary: string;
@@ -100,6 +101,7 @@ export type ScanEntry = {
   collection?: { frames: number; sections: QuestionSections; missing: string[] };
   editorCollection?: EditorCollection;
   partialAnswer?: boolean;
+  forceSolve?: boolean;
 };
 
 type Run = {
@@ -241,14 +243,15 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
     const gap = !run.readingCode && current?.editorCollection && editorGapMessage(current.editorCollection);
     if (run.running && !run.hold && !run.blockedKey && (collecting || failed || !current)) {
       const entryId = current?.id;
+      const canForceSolve = run.readingCode || (current && current.problem.kind !== "algorithm")
+        ? undefined : !!current && hasAlgorithmInput(current);
       const canAdvance = run.readingCode ? !!current?.readFrames?.length : !!current && (current.problem.kind === "algorithm"
-        ? !gap && (!!current.statementTranscript.trim() || !!current.editorCollection?.rows.some(row => row.text.trim()))
-          && (target !== "editor" || !!current.editorCollection?.rows.length)
+        ? !!canForceSolve && !gap && (target !== "editor" || !!current.editorCollection?.rows.length)
         : hasChoiceInput(current.problem));
       if (run.captureControl?.entryId !== entryId || run.captureControl?.target !== target) {
         run.captureControl = { id: crypto.randomUUID(), scanId: crypto.randomUUID(), entryId, target };
       }
-      run.captureControl = { ...run.captureControl, canAdvance, autoContinue: run.autoContinue,
+      run.captureControl = { ...run.captureControl, canAdvance, canForceSolve, autoContinue: run.autoContinue,
         canReturn: current?.readingCode && current.answer ? true : undefined,
         readingCode: run.readingCode || undefined, imagesOnly: run.imagesOnly || undefined,
         unnumbered: current?.unnumbered, frameCount: current?.frameCount,
@@ -268,7 +271,8 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
         collecting.frameCount ?? (target === "editor" ? collecting.editorCollection : collecting.collection)?.frames ?? 0, !!run.checking) : null,
       hold: run.hold,
       captureControl: control && { id: control.id, target, unnumbered: control.unnumbered, frameCount: control.frameCount, readingCode: control.readingCode, imagesOnly: control.imagesOnly, scanId: control.scanId, canAdvance: control.canAdvance,
-        canUndo: control.canUndo, canReturn: control.canReturn, autoContinue: control.autoContinue, editorGap: control.editorGap, busy: control.busy },
+        canUndo: control.canUndo, canReturn: control.canReturn, canForceSolve: control.canForceSolve,
+        autoContinue: control.autoContinue, editorGap: control.editorGap, busy: control.busy },
       manualCapture: run.manualCapture,
     });
   }
@@ -378,7 +382,9 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
     const entry = finalizeEntry(collected);
     const controller = new AbortController();
     run.solving = controller;
-    run.message = run.readingCode ? `正在联想拼接 ${entry.frameCount} 屏并解析代码…` : entry.problem.editor?.coverage === "complete" ? "题面与编辑器已收录，正在解题。" : "正在解题…";
+    run.message = run.readingCode ? `正在联想拼接 ${entry.frameCount} 屏并解析代码…`
+      : entry.forceSolve ? "正在强制解题，按已有内容检查并补全代码…"
+      : entry.problem.editor?.coverage === "complete" ? "题面与编辑器已收录，正在解题。" : "正在解题…";
     run.entries.set(entry.id, { ...entry, phase: "solving", error: undefined, needsMore: undefined });
     publish(run);
     void solveEntry(run, entry, controller);
@@ -387,6 +393,9 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
   async function solveEntry(run: Run, entry: ScanEntry, controller: AbortController) {
     const { number, title, summary, kind, options, sections, editor } = entry.problem;
     const transcript = entry.statementTranscript;
+    // Keep sparse evidence separate from a complete template. Never collapse
+    // missing rows into adjacent statements or invent blank source lines.
+    const partial = editor?.coverage === "partial" ? entry.editorCollection : undefined;
     let needsMore = false;
     try {
       if (!run.key) throw new Error("请设置 OpenAI 密钥后重试。");
@@ -394,7 +403,8 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
         : await analyzeRequest("/api/solve-recognized", run.key, {
           number, title, titleSource: entry.problem.titleSource, statement: transcript || sections.template, summary, kind, options,
           template: sections.template || undefined, editor,
-          allowPartial: entry.partialAnswer || undefined,
+          editorRows: partial?.rows, editorLastLine: partial?.observedThrough ?? partial?.rows.at(-1)?.line,
+          allowPartial: entry.partialAnswer || undefined, forceSolve: entry.forceSolve || undefined,
         }, controller.signal);
       if (activeRun.current !== run || controller.signal.aborted) return;
       const recognizedAnswer = isAnswer(value) && (value.kind ?? "algorithm") === kind;
@@ -429,12 +439,12 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
     const run = activeRun.current;
     const entry = run?.entries.get(id);
     if (run?.key && !run.blockedKey && entry?.phase === "failed" && (!run.running || entry.id === run.currentId) && !isBusy()) {
-      if (run.running) solveCurrent(run, entry);
+      if (run.running) solveCurrent(run, entry, entry.forceSolve);
       else startSolving(run, entry);
     }
   }
 
-  function solveCurrent(run: Run, entry: ScanEntry) {
+  function solveCurrent(run: Run, entry: ScanEntry, forceSolve = false) {
     if (entry.problem.kind !== "algorithm") {
       if (hasChoiceInput(entry.problem)) solveReadyQuestion(run, entry);
       return;
@@ -455,17 +465,19 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
       startSolving(run, entry);
       return;
     }
-    // Clicking "确认到底" confirms the tail only. It never fills an unseen line.
-    const coverage = editorCoverage(collection, true);
-    const template = editorTemplate(collection);
-    if (editorGapMessage(collection) || coverage === "partial" || (run.target === "editor" && !collection.frames) ||
-        (!entry.statementTranscript.trim() && !template.trim())) {
-      run.message = editorGapMessage(collection) || "请拍清编辑器行号和代码，或点「扫本题」补充题意。";
+    if (!hasAlgorithmInput(entry)) {
+      run.message = "请先收录题面或带实际行号的代码。";
       return;
     }
+    const coverage = editorCoverage(collection, true);
+    if (!forceSolve && (coverage === "partial" || (run.target === "editor" && !collection.frames))) {
+      run.message = editorGapMessage(collection) || "编辑器未拍清，可点「强制解题」或补拍。";
+      return;
+    }
+    const template = editorTemplate(collection);
     const problem: Recognition = { ...entry.problem, editor: { mode: collection.mode, coverage },
       sections: { ...entry.problem.sections, template } };
-    solveReadyQuestion(run, { ...entry, problem, partialAnswer: entry.problem.status !== "detected" });
+    solveReadyQuestion(run, { ...entry, problem, forceSolve, partialAnswer: coverage === "partial" || entry.problem.status !== "detected" });
   }
 
   function appendCode(holdId: string) {
@@ -525,6 +537,8 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
         run.autoContinue = false;
         run.message = "已撤销上一屏并暂停续扫。调整画面后点击补拍。";
       }
+    } else if (request.action === "force_solve") {
+      if (entry && control.canForceSolve) solveCurrent(run, entry, true);
     } else if (entry && control.canAdvance) {
       if (request.action === "finish_statement" && entry.problem.kind === "algorithm" && entry.phase !== "failed") {
         run.target = "editor";
@@ -717,7 +731,9 @@ export function useScanSession(onVoiceEvent: (event: ScanVoiceEvent) => void, is
     if (!isObject(value) || value.status !== "visible" || !rows.length ||
         typeof value.firstLine !== "number" || !Number.isSafeInteger(value.firstLine) || value.firstLine < 1 ||
         typeof value.lastLine !== "number" || !Number.isSafeInteger(value.lastLine) || value.lastLine < value.firstLine) {
-      run.message = "未对上实际行号，已保留原收录。请将行号和整行代码一起拍清，再点「扫编辑器」。";
+      run.message = existing && hasAlgorithmInput(existing)
+        ? "本屏未对上实际行号，已保留原收录。可点「强制解题」或补拍编辑器。"
+        : "未对上实际行号。请拍清行号和代码，或点「扫本题」收录题面。";
       return "unreadable";
     }
     const entry = existing ?? newEditorEntry(false);
@@ -847,6 +863,10 @@ function finalizeEntry(entry: ScanEntry): ScanEntry {
     answer: entry.answer && { ...entry.answer, statement: transcript } };
 }
 
+function hasAlgorithmInput(entry: ScanEntry) {
+  return !!entry.statementTranscript.trim() || !!entry.editorCollection?.rows.some(row => row.text.trim());
+}
+
 function hasChoiceInput(problem: Recognition) {
   return !!problem.statement.trim() && problem.options.length >= 2 &&
     problem.options.every((option, index) => option.label === String.fromCharCode(65 + index));
@@ -876,7 +896,7 @@ function entryMessage(entry: ScanEntry) {
   if (entry.phase === "collecting") return "正在收录本题，可以继续翻页。";
   if (entry.phase === "solved") return entry.partialAnswer ? "解题完成。答案基于已收录内容，点「下一题」切换。" : "解题完成。点「下一题」切换。";
   if (entry.phase === "failed") {
-    return entry.needsMore ? "题面仍缺少必要信息。请继续下滑或补拍本题。" : "本次解题未完成。可用已收录题面重新解题。";
+    return entry.needsMore ? "部分信息未确认。可点「强制解题」或继续补拍。" : "本次解题未完成。可用已收录题面重新解题。";
   }
   return "正在解题…";
 }

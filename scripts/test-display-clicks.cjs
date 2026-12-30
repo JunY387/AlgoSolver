@@ -134,6 +134,38 @@ test("each click survives polling and preview writes until the scanner rotates s
   }
 });
 
+test("force solve is a separate paired action for incomplete or failed algorithm captures", async t => {
+  const room = await pair(t);
+  const state = question();
+  const control = state.scanStatus.captureControl;
+  control.canAdvance = false;
+  control.canForceSolve = true;
+  control.editorGap = "编辑器第 2 行未读清";
+  for (const phase of ["collecting", "failed"]) {
+    state.snapshot.phase = phase;
+    const command = click(state, "force_solve");
+    await room.put(state);
+    await room.patch(click(state, "solve_current"), 409);
+    await room.patch(command);
+    assert.deepEqual((await room.get()).data.captureRequest, command);
+    control.scanId = randomUUID();
+    state.revision++;
+    await room.put(state);
+    await room.patch(command, 409);
+    state.revision++;
+  }
+  for (const block of [{ canForceSolve: false }, { readingCode: true }, { busy: true }]) {
+    state.scanStatus.captureControl = { ...control, ...block };
+    await room.put(state);
+    await room.patch(click(state, "force_solve"), 409);
+    state.revision++;
+  }
+  state.scanStatus.captureControl = control;
+  state.snapshot.kind = "single_choice";
+  await room.put(state);
+  await room.patch(click(state, "force_solve"), 409);
+});
+
 test("disabled operations, unsupported targets and stale controls are refused", async t => {
   const room = await pair(t);
   const state = question();

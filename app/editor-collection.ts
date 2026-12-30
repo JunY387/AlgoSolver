@@ -151,12 +151,12 @@ export function editorGapMessage(collection: EditorCollection, readingCode = fal
   if (!ranges.length) return "";
   const more = ranges.length > 4 ? `等 ${ranges.length} 处` : "";
   const missing = `第 ${ranges.slice(0, 4).join("、")} 行${more}`;
-  return readingCode ? `未读清${missing}，可补拍或交给 AI 推测。` : `请补拍编辑器${missing}，让行号和代码一起入镜。`;
+  return readingCode ? `未读清${missing}，可补拍或交给 AI 推测。` : `编辑器${missing}未读清，可点「强制解题」或补拍。`;
 }
 
 export function editorCoverage(collection: EditorCollection, confirmedEnd: boolean): EditorCoverage {
   const last = collection.rows.at(-1)?.line;
-  if (!last) return "not_visible";
+  if (!last) return collection.observedThrough ? "partial" : "not_visible";
   return allObservedLinesCaptured(collection) && (confirmedEnd || last === collection.endLine) ? "complete" : "partial";
 }
 

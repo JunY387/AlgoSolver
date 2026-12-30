@@ -83,6 +83,33 @@ test("candidate notices stay separate from the answer in camera, photo and paire
   assert.equal(history.useScanHistory().records.find(record => record.id === "viewer").message, undefined);
 });
 
+test("solve history preserves captured numbers, gaps and duplicate loops independently of the repaired answer", async () => {
+  const { history } = fixture();
+  const rows = [
+    { line: 1, text: "class Solution:" },
+    { line: 2, text: "    def merge(self, intervals):" },
+    { line: 4, text: "            return" },
+    { line: 6, text: "        for item in intervals:" },
+    { line: 7, text: "        for item in intervals:" },
+  ];
+  const answer = { ...solved, firstLine: undefined, readingCode: false, code: "class Solution:\n    def merge(self, intervals):\n        return intervals",
+    message: "候选代码 · 已根据题意补全缺行。", editor: { mode: "function", coverage: "partial", template: "" } };
+  const camera = history.historyFromEntry({ historyId: "camera", phase: "solved", savedAt: 1, problem: answer, answer,
+    editorCollection: { rows } });
+  await history.savePhotoHistory({ ...answer, editorRows: rows }, "photo");
+  await history.saveDisplayHistory({ ...answer, historyId: "viewer", editorRows: rows }, 2);
+  const records = history.useScanHistory().records;
+  assert.equal(records.length, 2);
+  for (const item of [camera, ...records]) {
+    assert.deepEqual(item.sourceRows, rows);
+    assert.equal(item.code, answer.code);
+    assert.equal(item.message, answer.message);
+  }
+  const complete = rows.map(({ text }, i) => ({ text, line: i + 1 }));
+  await history.saveDisplayHistory({ ...answer, historyId: "viewer", editorRows: complete }, 3);
+  assert.deepEqual(history.useScanHistory().records.find(item => item.id === "viewer").sourceRows, complete);
+});
+
 test("Markdown escapes embedded fences and keeps both copyable source and gutter offsets", () => {
   const { pdf } = fixture();
   const text = pdf.buildReadCodeMarkdown(solved);

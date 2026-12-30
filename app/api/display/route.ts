@@ -228,6 +228,11 @@ export function PATCH(request: Request) {
           ? sql`coalesce(json_extract(${control}, '$.imagesOnly'), 0) = 0` : sql`1`}
         AND ${command.action === "scan_statement" ? sql`coalesce(json_extract(${control}, '$.readingCode'), 0) = 0`
           : command.action === "solve_current" ? enabled
+          : command.action === "force_solve" ? sql`json_extract(${control}, '$.canForceSolve') = 1
+            AND coalesce(json_extract(${control}, '$.busy'), 0) = 0
+            AND coalesce(json_extract(${control}, '$.readingCode'), 0) = 0
+            AND json_extract(${displaySessions.snapshot}, '$.snapshot.kind') = 'algorithm'
+            AND json_extract(${displaySessions.snapshot}, '$.snapshot.phase') IN ('collecting', 'failed')`
           : command.action === "undo_frame" ? sql`json_extract(${control}, '$.canUndo') = 1`
           : command.action === "scan_editor" ? sql`coalesce(json_extract(${displaySessions.snapshot}, '$.snapshot.kind'), 'algorithm') = 'algorithm'`
           : sql`1`}`

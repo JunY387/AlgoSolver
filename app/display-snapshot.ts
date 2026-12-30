@@ -53,13 +53,13 @@ export const captureControlSchema = z.object({
   frameCount: z.number().int().nonnegative().max(64).optional(),
   readingCode: z.boolean().optional(), imagesOnly: z.boolean().optional(),
   id: z.string().uuid(), target: z.enum(["statement", "editor"]), scanId: z.string().uuid().optional(),
-  canReturn: z.boolean().optional(),
+  canReturn: z.boolean().optional(), canForceSolve: z.boolean().optional(),
   canAdvance: z.boolean().optional(), autoContinue: z.boolean().optional(), canUndo: z.boolean().optional(),
   busy: z.boolean().optional(), editorGap: z.string().max(400).optional(),
 }).strict();
 const click = z.object({ id: z.string().uuid(), scanId: z.string().uuid() });
 const manualCaptureSchema = click.extend({ action: z.enum(["scan_statement", "scan_editor"]) }).strict();
-const controlClickSchema = click.extend({ action: z.enum(["solve_current", "undo_frame", "toggle_auto"]) }).strict();
+const controlClickSchema = click.extend({ action: z.enum(["solve_current", "force_solve", "undo_frame", "toggle_auto"]) }).strict();
 export const captureRequestSchema = z.union([z.object({
   id: z.string().uuid(),
   action: z.enum(["finish_statement", "solve_editor"]),

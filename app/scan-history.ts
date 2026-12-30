@@ -101,7 +101,7 @@ function fromAnswer(answer: Answer, id: string, savedAt: number, statementPhoto?
     stitched: answer.stitched, inferredLines: answer.inferredLines, assumptions: answer.assumptions, frameCount: answer.frameCount,
     statement: answer.statement, statementPhoto, summary: answer.summary, approach: answer.approach,
     complexity: answer.complexity, code: answer.code, options: answer.options, selectedOptions: answer.selectedOptions,
-    editor: answer.editor, message: answer.message };
+    editor: answer.editor, message: answer.message, sourceRows: answer.readingCode ? undefined : answer.editorRows };
 }
 
 function observeOtherTabs(database: IDBDatabase) {
@@ -183,7 +183,7 @@ export async function writeRoomCursor(room: string, revision: number) {
 export function historyFromEntry(entry: ScanEntry): HistoryRecord {
   const answer = entry.answer;
   const readingCode = entry.readingCode ?? answer?.readingCode;
-  const sourceRows = readingCode && !answer?.code ? entry.editorCollection?.rows : undefined;
+  const sourceRows = readingCode && answer?.code ? undefined : entry.editorCollection?.rows ?? answer?.editorRows;
   return { id: entry.historyId, savedAt: entry.savedAt, phase: readingCode && answer ? "solved" : entry.phase, number: entry.problem.number,
     readingCode, firstLine: answer?.stitched ? 1 : answer?.firstLine ?? entry.firstLine ?? sourceRows?.[0]?.line, sourceRows,
     unnumbered: answer?.unnumbered ?? entry.unnumbered,
@@ -208,7 +208,7 @@ export function savePhotoHistory(answer: Answer, id: string = crypto.randomUUID(
 }
 
 export async function saveDisplayHistory(snapshot: DisplaySnapshot, revision: number) {
-  const sourceRows = snapshot.readingCode && !snapshot.code ? snapshot.sourceRows ?? snapshot.editorRows : undefined;
+  const sourceRows = snapshot.readingCode && snapshot.code ? undefined : snapshot.sourceRows ?? snapshot.editorRows;
   if (!snapshot.historyId || (!snapshot.title && !snapshot.statement && !snapshot.code && !sourceRows?.length && !snapshot.frameCount)) return;
   const { title, kind, phase, statement, statementPhoto, options, selectedOptions, code, summary, approach, complexity, editor } = snapshot;
   await saveScanHistory({ id: snapshot.historyId, savedAt: snapshot.savedAt ?? Date.now(),

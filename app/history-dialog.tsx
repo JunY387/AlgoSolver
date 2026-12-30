@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import type { RefObject } from "react";
 import { ArrowLeft, ChevronRight, Download, History, LoaderCircle, X } from "lucide-react";
 import AnalysisButton from "./code-analysis";
+import EditorLines from "./editor-lines";
 import GuidedCode from "./guided-code";
 import ReadCodeResult, { SourcePreview } from "./read-code-result";
 import { useScanHistory } from "./scan-history";
@@ -53,6 +54,10 @@ function ProblemDetail({ detail }: { detail: HistoryRecord }) {
       {!!detail.options?.length && <ul className="archive-options">{detail.options.map(option =>
         <li key={option.label}><strong>{option.label}.</strong> {option.text}</li>)}</ul>}
       <ArchivePhoto detail={detail} />
+      {!!detail.sourceRows?.length && <details className="archive-photo">
+        <summary>查看编辑器收录原文</summary>
+        <div className="code-block read-listing"><EditorLines rows={detail.sourceRows} allowGaps /></div>
+      </details>}
     </section>
     <section>
       {detail.code && detail.message && <p className="message notice" role="status">{detail.message}</p>}

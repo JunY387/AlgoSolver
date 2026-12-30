@@ -70,6 +70,7 @@ function scanner() {
     editor: value => capture("scan_editor", value),
     auto: value => capture(undefined, value),
     solve(value) { replies.push(value); session.click("solve_current"); },
+    force(value) { replies.push(value); session.click("force_solve"); },
   };
 }
 
@@ -144,18 +145,64 @@ test("a suspected heading change pauses auto; a manual scan still appends to the
   assert.equal(s.control.autoContinue, true);
 });
 
-test("unverified code and missing line numbers block solving until a numbered rescan fills the gap", async () => {
+test("a statement remains usable after a scan without reliable editor numbers", async () => {
   const s = scanner();
   await s.statement(problem());
   const first = s.entry;
   assert.equal(await s.editor(editor({ line: 1, text: signature.text })), "unreadable");
   assert.equal(s.entry, first);
   assert.equal(s.control.canAdvance, false);
+  assert.equal(s.control.canForceSolve, true);
+  s.force(answer);
+  const { body } = s.requests.at(-1);
+  assert.equal(body.forceSolve, true);
+  assert.equal(body.editor.coverage, "not_visible");
+  assert.equal(body.statement, intro);
+  assert.equal(body.template, undefined);
+  assert.equal(body.editorRows, undefined);
+  await settle();
+  assert.equal(s.entry.phase, "solved");
+});
+
+test("a gap can be solved immediately using just the real numbered rows with or without a statement", async () => {
+  for (const withStatement of [false, true]) {
+    const s = scanner();
+    if (withStatement) await s.statement(problem(intro, { status: "detected", continuation: "none" }));
+    const rows = [signature, placeholder];
+    await s.editor(editor(...rows));
+    assert.match(s.control.editorGap, /第 2 行.*强制解题/);
+    assert.equal(s.control.canAdvance, false);
+    assert.equal(s.control.canForceSolve, true);
+    s.force({ ...answer, message: "候选代码，已推测缺行。" });
+    assert.equal(s.entry.phase, "solving");
+    assert.equal(s.entry.partialAnswer, true);
+    assert.equal(s.requests.at(-1).path, "/api/solve-recognized");
+    const { body } = s.requests.at(-1);
+    assert.deepEqual(body.editor, { mode: "function", coverage: "partial" });
+    assert.deepEqual(body.editorRows, rows.map(({ line, text }) => ({ line, text })));
+    assert.equal(body.editorLastLine, 3);
+    assert.equal(body.allowPartial, true);
+    assert.equal(body.forceSolve, true);
+    assert.equal(body.statement, withStatement ? intro : "");
+    assert.equal(body.template, undefined);
+    await settle();
+    assert.equal(s.entry.phase, "solved");
+    assert.equal(s.entry.answer.code, answer.code);
+    assert.match(s.entry.answer.message, /推测缺行/);
+    assert.deepEqual(s.entry.editorCollection.rows, body.editorRows);
+  }
+});
+
+test("a voluntary numbered rescan fills a gap before solving with an intact template", async () => {
+  const s = scanner();
+  await s.statement(problem());
+  const first = s.entry;
   assert.equal(await s.editor(editor(signature, placeholder)), "detected");
   assert.match(s.control.editorGap, /第 2 行/);
   assert.equal(s.control.canAdvance, false);
+  assert.equal(s.control.canForceSolve, true);
   s.session.click("solve_current");
-  assert.equal(s.requests.length, 3);
+  assert.equal(s.requests.length, 2);
   assert.equal(s.entry.phase, "collecting");
   assert.equal(await s.auto(editor(signature, hint, placeholder)), "detected");
   assert.equal(s.requests.at(-1).path, "/api/detect?part=editor");
@@ -170,6 +217,9 @@ test("unverified code and missing line numbers block solving until a numbered re
   assert.equal(submitted.template, [signature, hint, placeholder].map(r => r.text).join("\n"));
   assert.equal(submitted.statement, intro);
   assert.equal(submitted.editor.coverage, "complete");
+  assert.equal(submitted.forceSolve, undefined);
+  assert.equal(submitted.editorRows, undefined);
+  assert.equal(submitted.editorLastLine, undefined);
   await settle();
   assert.equal(s.entry.phase, "solved");
   assert.equal(s.entry.answer.code, answer.code);
@@ -197,18 +247,42 @@ test("editor-first capture can solve from numbered source, or take a statement w
   assert.equal(s.entry.phase, "solved");
 });
 
-test("legible gutter numbers beyond captured code block solving even if glare hides every new row", async () => {
+test("glare preserves the observed end and partial evidence even if it hides every new row", async () => {
+  for (const withSource of [false, true]) {
+    const s = scanner();
+    await s.statement(problem());
+    if (withSource) await s.editor(editor(signature));
+    await s.editor({ status: "unreadable", firstLine: 2, lastLine: 3, rows: [] });
+    assert.equal(s.control.canAdvance, false);
+    assert.equal(s.control.canForceSolve, true);
+    s.force(answer);
+    const { body } = s.requests.at(-1);
+    assert.equal(body.editor.coverage, "partial");
+    assert.equal(body.editorLastLine, 3);
+    assert.equal(body.allowPartial, true);
+    assert.equal(body.template, undefined);
+    assert.deepEqual(body.editorRows, withSource ? [{ line: 1, text: signature.text }] : []);
+    await settle();
+    assert.equal(s.entry.phase, "solved");
+  }
+});
+
+test("a gap after the last captured line stays visible while the statement is extended", async () => {
   const s = scanner();
   await s.statement(problem());
   await s.editor(editor(signature));
   assert.equal(s.control.canAdvance, true);
   await s.editor({ status: "unreadable", firstLine: 2, lastLine: 3, rows: [] });
   assert.equal(s.control.canAdvance, false);
+  assert.equal(s.control.canForceSolve, true);
   assert.match(s.control.editorGap, /第 2–3 行/);
   assert.deepEqual(s.entry.editorCollection.rows.map(row => row.line), [1]);
   await s.statement(problem(detail));
   assert.equal(s.control.canAdvance, false);
+  assert.equal(s.control.canForceSolve, true);
+  assert.match(s.control.editorGap, /第 2–3 行/);
   await s.editor(editor(hint, placeholder));
+  assert.equal(s.control.editorGap, undefined);
   assert.equal(s.control.canAdvance, true);
 });
 
@@ -216,6 +290,8 @@ test("a numbered empty editor is a valid capture but supplies no problem by itse
   const s = scanner();
   assert.equal(await s.editor(editor(row(1, ""))), "detected");
   assert.equal(s.control.canAdvance, false);
+  assert.equal(s.control.canForceSolve, false);
+  s.session.click("force_solve");
   s.session.click("solve_current");
   assert.equal(s.requests.length, 1);
   const first = s.entry;
@@ -257,6 +333,33 @@ test("a double click has one capture ticket and a camera failure releases it wit
   assert.equal(s.entry.collection.frames, 1);
 });
 
+test("a failed solve can be forced immediately with the original captured code and no extra camera frame", async () => {
+  const s = scanner();
+  await s.statement(problem());
+  const rows = [signature, row(2, "    if not values:"), row(3, "        return"), row(4, "    for x in values:"), row(5, "    for x in values:")];
+  await s.editor(editor(...rows));
+  const id = s.entry.id;
+  s.solve({ ...answer, status: "unreadable", code: "", message: "请核实已有实现。" });
+  await settle();
+  assert.equal(s.entry.phase, "failed");
+  assert.equal(s.control.canForceSolve, true);
+  const count = s.requests.length;
+  s.force(answer);
+  const { path, body } = s.requests.at(-1);
+  assert.equal(path, "/api/solve-recognized");
+  assert.equal(body.forceSolve, true);
+  assert.equal(body.template, rows.map(row => row.text).join("\n"));
+  assert.equal(body.editor.coverage, "complete");
+  assert.equal(body.allowPartial, true);
+  assert.equal(body.editorRows, undefined);
+  await settle();
+  assert.equal(s.requests.length, count + 1);
+  assert.equal(s.entry.id, id);
+  assert.equal(s.entry.phase, "solved");
+  assert.equal(s.entry.answer.code, answer.code);
+  assert.deepEqual(s.voice.map(event => event.type), ["recognized", "solved"]);
+});
+
 test("an unreadable solve can be supplemented in the same session without duplicating the announcement", async () => {
   const s = scanner();
   await s.statement(problem());
@@ -283,6 +386,9 @@ test("choice questions still collect options, reject an editor click, and solve 
   const options = [{ label: "A", text: "2" }, { label: "B", text: "3" }];
   await s.statement(problem("One plus one?", { kind: "single_choice", options: options.slice(0, 1) }));
   assert.equal(s.control.canAdvance, false);
+  assert.equal(s.control.canForceSolve, undefined);
+  s.session.click("force_solve");
+  assert.equal(s.requests.length, 1);
   s.session.click("scan_editor");
   assert.equal(s.snapshot.manualCapture, undefined);
   await s.statement(problem("B. 3", { kind: "single_choice", options: options.slice(1) }));

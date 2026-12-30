@@ -36,5 +36,10 @@ export default function CaptureControls({ control, choice, editorHasRows, failed
       title={control.editorGap || (control.canReturn ? "尚未加录新内容，返回已生成的解析" : control.readingCode ? "结合全部收录画面联想拼接，标出 AI 推测的部分" : editorHasRows ? "我已核对最后一行，使用本题和已拍到的编辑器解题" : "按已收录内容解题")}>
       {control.canReturn ? "返回解析" : control.readingCode ? failed ? "重新解析" : "开始解析" : failed ? "重新解题" : editorHasRows ? "确认到底并解题" : "开始解题"}
     </button>
+    {!choice && !control.readingCode && control.canForceSolve !== undefined && (
+      <button type="button" className={secondary} disabled={inactive || !control.canForceSolve}
+        title="立即使用已收录内容解题，自动补全缺行、修正可疑逻辑，保留实拍原文"
+        onClick={() => onClick("force_solve")}>强制解题</button>
+    )}
   </>;
 }

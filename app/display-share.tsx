@@ -24,7 +24,8 @@ function displaySnapshot(entry: ScanEntry, includePhotos: boolean): DisplaySnaps
     complexity: answer?.complexity.slice(0, 4000) ?? "",
     message: entry.phase === "solved" && answer?.code && !entry.readingCode ? answer.message?.slice(0, 1200) || undefined : undefined,
     options: answer?.options ?? problem.options, selectedOptions: answer?.selectedOptions ?? [],
-    error: entry.error?.slice(0, 1200), editorRows: entry.readingCode || entry.phase === "solved" ? undefined : entry.editorCollection?.rows,
+    error: entry.error?.slice(0, 1200),
+    editorRows: entry.readingCode ? undefined : entry.editorCollection?.rows ?? answer?.editorRows,
   };
 }
 
@@ -50,9 +51,8 @@ export function useDisplayShare(currentEntry: ScanEntry | undefined, scanStatus:
     const entry = entries.find(item => item.historyId === id);
     if (!entry) return;
     const snapshot = displaySnapshot(entry, paired);
-    // The archive keeps the statement photo and omits transient editor previews.
+    // Keep the numbered transcription with the answer, without a second photo.
     delete snapshot.editorPhoto;
-    delete snapshot.editorRows;
     return snapshot;
   });
 

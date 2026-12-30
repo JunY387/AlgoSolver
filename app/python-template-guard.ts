@@ -255,9 +255,12 @@ export function inspectPythonProgram(source: string) {
   const root = pythonStatements(normalized);
   const definitions: PythonDefinition[] = [];
   const classes: string[] = [];
+  let emptyBlockLine: number | undefined;
 
   function collect(block: PythonStatement[], scope: string) {
     for (const statement of block) {
+      // Missing loop/branch bodies are common when two camera pages overlap.
+      if (statement.suite && !statement.body.some(row => row.code)) emptyBlockLine ??= statement.line;
       const type = classHeader.exec(statement.code);
       const func = functionHeader.exec(statement.code);
       const name = type?.[1] ?? func?.[1];
@@ -305,7 +308,7 @@ export function inspectPythonProgram(source: string) {
 
   collect(root, "");
   execution(root.filter(statement => statement.indent === 0), "module");
-  return { definitions, classes, moduleCalls, guardedCalls, moduleIo, executableIo };
+  return { definitions, classes, moduleCalls, guardedCalls, moduleIo, executableIo, emptyBlockLine };
 }
 
 // A generated script may define its entire stdin/stdout driver but omit the

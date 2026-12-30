@@ -460,7 +460,21 @@ test("editor capture tracks a cropped last numbered line and rejects missing pri
   assert.deepEqual(invalid.rows, []);
 });
 
-test("photo solve cannot bypass printed numbers and aligned rows; a statement alone can solve", async t => {
+test("an uncertain camera reading keeps any legible statement and aligned rows for force solve", async () => {
+  const fragment = await readStatement("合并所有重叠区间", { status: "unreadable" });
+  assert.equal(fragment.status, "partial");
+  assert.equal(fragment.statement, "合并所有重叠区间");
+  assert.match(fragment.message, /强制解题/);
+  assert.equal((await readStatement("", { status: "unreadable" })).status, "unreadable");
+  const report = editorReport([row(1, "class Solution:", 100)], { status: "unreadable", editorLastLine: 3 });
+  const { body } = await scan("editor", [report]);
+  assert.equal(body.status, "visible");
+  assert.equal(body.rows.length, 1);
+  assert.equal(body.lastLine, 3);
+  assert.equal(body.atEnd, false);
+});
+
+test("photo solve keeps the answer but only credits real aligned editor rows", async t => {
   let editor = {};
   const code = "def size(xs):\n    return len(xs)";
   t.mock.method(globalThis, "fetch", async () => modelResponse({
@@ -477,22 +491,34 @@ test("photo solve cannot bypass printed numbers and aligned rows; a statement al
     }));
     return response.json();
   };
-  assert.equal((await submit()).status, "unreadable");
+  const uncertain = await submit();
+  assert.equal(uncertain.status, "solved");
+  assert.equal(uncertain.code, code);
+  assert.equal(uncertain.editor.coverage, "partial");
+  assert.equal(uncertain.editor.template, "");
+  assert.deepEqual(uncertain.editorRows, []);
+  assert.match(uncertain.message, /推断/);
   editor = { editorRows: [row(1, "def size(xs):", 100), row(2, "    pass", 120, 210)] };
-  assert.equal((await submit()).status, "unreadable");
+  const clipped = await submit();
+  assert.equal(clipped.code, code);
+  assert.deepEqual(clipped.editorRows, [{ line: 1, text: "def size(xs):" }]);
+  assert.equal(clipped.editor.template, "");
   editor = { template: "", editorMode: "unknown", editorCoverage: "not_visible",
     editorFirstLine: 0, editorLastLine: 0, editorAtEnd: false };
   assert.equal((await submit()).status, "solved");
 });
 
-test("partial editor input cannot be forced through recognized solve", async t => {
-  t.mock.method(globalThis, "fetch", async () => { throw new Error("must not reach the solver"); });
-  const response = await solve(new Request(site + "/api/solve-recognized", {
-    method: "POST", headers: { "content-type": "application/json", "x-openai-key": key },
-    body: JSON.stringify({ title: "Input", kind: "algorithm", options: [], summary: "", statement: "Read standard input.",
-      editor: { mode: "acm", coverage: "partial" }, template: "import sys", allowPartial: true }),
-  }));
-  assert.equal((await response.json()).status, "unreadable");
+test("a partial legacy editor no longer blocks an ACM answer", async t => {
+  const code = "import sys\nprint(int(sys.stdin.readline()) + 1)";
+  const { response, result } = await submitEntry(t, [code], {
+    title: "Input", kind: "algorithm", options: [], summary: "", statement: "Read an integer, print the next one.",
+    editor: { mode: "acm", coverage: "partial" }, template: "import sys", allowPartial: true,
+  });
+  assert.equal(response.status, 200);
+  assert.equal(result.status, "solved");
+  assert.equal(result.code, code);
+  assert.equal(result.editor.template, "import sys");
+  assert.match(result.message, /推断/);
 });
 
 test("editor uses the printed line numbers and reviews only changed rows", async () => {
@@ -570,6 +596,111 @@ async function submitEntry(t, candidates, question = entryQuestion) {
   }));
   return { response, result: await response.json(), calls };
 }
+
+const mergeQuestion = {
+  ...entryQuestion, title: "合并区间", statement: "合并 intervals 中所有重叠的闭区间，返回合并后的结果。",
+  template: [
+    "class Solution:",
+    "    def merge(self, intervals: List[List[int]]) -> List[List[int]]:",
+    "        if len(intervals) <= 1:",
+    "            return",
+    "        lst = []",
+    "        for item in intervals:",
+    "        for item in intervals:",
+  ].join("\n"),
+};
+const mergeCode = [
+  ...mergeQuestion.template.split("\n").slice(0, 3),
+  "            return intervals",
+  "        lst = []",
+  "        for start, end in sorted(intervals):",
+  "            if lst and start <= lst[-1][1]:",
+  "                lst[-1][1] = max(lst[-1][1], end)",
+  "            else:",
+  "                lst.append([start, end])",
+  "        return lst",
+].join("\n");
+
+test("force solve repairs the recorded early return and duplicate loops in a separate answer", async t => {
+  const question = { ...mergeQuestion, forceSolve: true };
+  const { calls, result, response } = await submitEntry(t, [mergeCode], question);
+  assert.equal(response.status, 200);
+  assert.equal(calls.length, 1);
+  assert.equal(JSON.parse(calls[0].input[0].content[0].text).forceSolve, true);
+  assert.deepEqual(calls[0].text.format.schema.properties.status.enum, ["solved"]);
+  assert.deepEqual(calls[0].text.format.schema.properties.kind.enum, ["algorithm"]);
+  assert.match(calls[0].instructions, /强制解题/);
+  assert.match(calls[0].instructions, /主动修正/);
+  assert.doesNotMatch(calls[0].instructions, /已有实现与题意确有冲突.*返回 unreadable/);
+  assert.equal(result.editor.template, mergeQuestion.template);
+  assert.equal(result.statement, mergeQuestion.statement);
+  assert.equal(result.code, mergeCode);
+  assert.match(result.message, /修正/);
+});
+
+test("force solve repairs a model answer which copied the dangling loop from the camera", async t => {
+  const { calls, result } = await submitEntry(t, [mergeQuestion.template, mergeCode],
+    { ...mergeQuestion, forceSolve: true });
+  assert.equal(calls.length, 2);
+  assert.match(calls[1].instructions, /第 6 行之后缺少语句块/);
+  assert.equal(result.editor.template, mergeQuestion.template);
+  assert.equal(result.code, mergeCode);
+  assert.match(result.message, /修正/);
+});
+
+test("an unreadable answer is automatically retried with the original scan and a code requirement", async t => {
+  const rejected = { status: "unreadable", code: "", message: "分支返回 None，请补拍函数末尾。" };
+  const { calls, result } = await submitEntry(t, [rejected, mergeCode], mergeQuestion);
+  assert.equal(calls.length, 2);
+  assert.equal(JSON.parse(calls[1].input[0].content[0].text).template, mergeQuestion.template);
+  assert.deepEqual(calls[1].text.format.schema.properties.status.enum, ["solved"]);
+  assert.match(calls[1].instructions, /强制解题/);
+  assert.equal(result.code, mergeCode);
+  assert.equal(result.editor.template, mergeQuestion.template);
+  assert.doesNotMatch(result.message, /补拍/);
+  assert.match(result.message, /修正/);
+});
+
+test("force solve retains a sound template exactly, without unnecessary warnings", async t => {
+  const { calls, result } = await submitEntry(t, [filledEntry], { ...entryQuestion, forceSolve: true });
+  assert.equal(calls.length, 1);
+  assert.equal(result.editor.template, entryQuestion.template);
+  assert.equal(result.code, filledEntry);
+  assert.doesNotMatch(result.message, /补拍|推断|修正|候选代码/);
+});
+
+test("force solve accepts sparse physical rows even without a statement and never renumbers them", async t => {
+  const editorRows = mergeQuestion.template.split("\n").map((text, i) => ({ line: i + 1, text }))
+    .filter(row => ![3, 4].includes(row.line));
+  const question = { ...mergeQuestion, title: "编辑器题目", titleSource: "statement", statement: "", template: "",
+    editor: { coverage: "partial", mode: "acm" }, editorRows, editorLastLine: 12, forceSolve: true };
+  const { response, calls, result } = await submitEntry(t, [mergeCode], question);
+  assert.equal(response.status, 200, result.error);
+  assert.equal(calls.length, 1);
+  const sent = JSON.parse(calls[0].input[0].content[0].text);
+  assert.equal(sent.editor.mode, "function");
+  assert.equal(sent.editorLastLine, 12);
+  assert.deepEqual(sent.editorRows, editorRows);
+  assert.equal(sent.template, "");
+  assert.equal(result.code, mergeCode);
+  assert.equal(result.editor.template, "");
+  assert.equal(result.editor.coverage, "partial");
+  assert.deepEqual(result.editorRows, editorRows);
+  assert.match(result.message, /推断/);
+});
+
+test("a force request never invents a question or accepts fabricated line data", async t => {
+  t.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected model request"); });
+  for (const editorRows of [[], [{ line: 0, text: "x" }], [{ line: 1, text: "x\ny" }],
+    [{ line: 2, text: "a" }, { line: 2, text: "b" }], [{ line: 10, text: "b" }]]) {
+    const response = await solve(new Request(site + "/api/solve-recognized", {
+      method: "POST", headers: { "content-type": "application/json", "x-openai-key": key },
+      body: JSON.stringify({ ...mergeQuestion, statement: "", template: "", forceSolve: true,
+        editor: { mode: "function", coverage: "partial" }, editorRows, editorLastLine: 8 }),
+    }));
+    assert.equal(response.status, 400);
+  }
+});
 
 const maxQuestion = {
   ...entryQuestion, title: "最大子数组和",

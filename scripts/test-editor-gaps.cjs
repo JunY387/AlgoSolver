@@ -25,9 +25,25 @@ function load(name) {
 const { startEditorCollection, collectEditorPage, editorCoverage, editorTemplate, editorGapMessage } = load("editor-collection");
 const { readLocatedRows } = load("editor-image-rows");
 const EditorLines = load("editor-lines").default;
+const CaptureControls = load("capture-controls").default;
 const row = (line, text, gutterY, codeY = text ? gutterY : -1) => ({ line, text, gutterY, codeY });
 const page = (rows, atEnd = false, lastLine = rows.at(-1).line) => ({
   rows: readLocatedRows(rows), firstLine: rows[0].line, lastLine, mode: "function", atEnd,
+});
+
+test("the scanner and paired display allow solving with gaps while blocking busy or empty scans", () => {
+  for (const scanner of [true, false]) {
+    const html = (overrides, choice = false) => renderToStaticMarkup(createElement(CaptureControls, {
+      scanner, choice, editorHasRows: true, control: { scanId: "scan", canAdvance: false, canForceSolve: true, editorGap: "未读清第 2 行", ...overrides },
+    }));
+    const button = overrides => html(overrides).match(/<button[^>]*>强制解题<\/button>/)[0];
+    assert.match(html(), /<button[^>]*capture-solve[^>]*disabled[^>]*>确认到底并解题/);
+    assert.doesNotMatch(button(), /disabled/);
+    assert.match(button({ busy: true }), /disabled/);
+    assert.match(button({ canForceSolve: false }), /disabled/);
+    assert.doesNotMatch(html({ readingCode: true }), /强制解题/);
+    assert.doesNotMatch(html({}, true), /强制解题/);
+  }
 });
 
 test("slight perspective offsets survive, displaced code and unlocatable lines are not guessed", () => {
