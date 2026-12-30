@@ -54,7 +54,7 @@ async function setup(t, delay) {
   const bundle = {};
   const peer = new Peer();
   load(bundle, request, function createPeer() { return peer; }, class { getTracks() { return [track]; } },
-    fn => { callback = fn; }, () => { callback = null; });
+    fn => { callback = fn; return 1; }, () => { callback = null; });
   const link = bundle.exports.connectDisplay("https://relay.example.test", next => { state = next; });
   t.after(() => link.close());
   await tick();
@@ -97,8 +97,36 @@ test("a mode selected before pairing is sent on open, and loss of connection dis
   assert.ok(f.state.stream);
   f.peer.connectionState = "disconnected";
   f.peer.onconnectionstatechange();
+  assert.equal(f.state.camera, "reconnecting");
+  assert.equal(f.state.stream, null);
+  assert.equal(f.track.enabled, false);
+  f.link.setMode(false);
+  f.peer.connectionState = "connected";
+  f.peer.onconnectionstatechange();
+  assert.equal(f.state.phase, "paired");
+  assert.equal(f.state.stream, null);
+  assert.equal(f.messages.at(-1), "relay");
+  f.peer.connectionState = "failed";
+  f.peer.onconnectionstatechange();
   assert.equal(f.state.phase, "idle");
   assert.ok(f.track.stopped);
+});
+
+test("a retry is only sent for a failed video sender during Algo Solver", async t => {
+  const f = await setup(t);
+  await f.poll();
+  f.link.setMode(true);
+  f.receive("off");
+  f.link.retryVideo();
+  f.receive("paused");
+  f.link.retryVideo();
+  assert.equal(f.state.camera, "paused");
+  f.receive("retry");
+  f.link.retryVideo();
+  f.link.setMode(false);
+  f.receive("retry");
+  f.link.retryVideo();
+  assert.deepEqual(f.messages, ["relay", "algo", "retry", "relay"]);
 });
 
 test("a canceled code cannot reconnect through a late poll", async t => {

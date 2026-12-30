@@ -8,13 +8,16 @@ export type CaptureState = {
   phase: "idle" | "pairing" | "connected";
   stream: MediaStream | null;
   opening: boolean;
+  paused: boolean;
+  reconnecting: boolean;
   algo: boolean;
   live: boolean;
   message: string;
 };
 
 export const initial: CaptureState = {
-  phase: "idle", stream: null, opening: false, algo: false, live: false, message: "",
+  phase: "idle", stream: null, opening: false, paused: false, reconnecting: false,
+  algo: false, live: false, message: "",
 };
 
 const disconnected = "与展示端的连接已断开。请在展示端重新生成配对码。";
@@ -32,6 +35,8 @@ export function createCaptureSession(
   let channel: RTCDataChannel | undefined;
   let token = "";
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  let visible = true;
   let cameraRequest = 0;
   let outgoing: MediaStreamTrack | null = null;
   let revision = 0;
@@ -46,6 +51,7 @@ export function createCaptureSession(
     if (signal.aborted) return;
     abort.abort();
     clearTimeout(timer);
+    clearTimeout(reconnectTimer);
     outgoing?.stop();
     state.stream?.getTracks().forEach(track => track.stop());
     if (channel?.readyState === "open") {
@@ -58,9 +64,10 @@ export function createCaptureSession(
   }
 
   function report() {
-    if (signal.aborted || channel?.readyState !== "open") return;
+    if (signal.aborted || state.reconnecting || channel?.readyState !== "open") return;
     try {
-      channel.send(state.live ? "live" : state.stream ? "standby" : "off");
+      channel.send(!state.stream ? "off" : state.paused ? "paused" : state.live ? "live" :
+        state.algo && state.message ? "retry" : "standby");
     } catch {
       close(disconnected);
     }
@@ -74,7 +81,7 @@ export function createCaptureSession(
     outgoing?.stop();
     outgoing = null;
     try {
-      if (state.algo && state.stream) {
+      if (state.algo && state.stream && !state.paused && !state.reconnecting) {
         outgoing = state.stream.getVideoTracks()[0].clone();
         outgoing.contentHint = "detail";
       }
@@ -83,15 +90,38 @@ export function createCaptureSession(
       update({ live: !!outgoing });
       report();
     } catch {
-      if (version === revision) close("视频传输失败。摄像头已关闭，请重新配对。");
+      if (signal.aborted || version !== revision) return;
+      // A sender failure must not revoke the preview or consume another code.
+      outgoing?.stop();
+      outgoing = null;
+      update({ live: false, message: state.algo && state.stream && !state.paused
+        ? "画面传送中断。相机仍已开启，可在展示端重试。" : state.message });
+      report();
     }
+  }
+
+  function updateAvailability() {
+    const track = state.stream?.getVideoTracks()[0];
+    if (signal.aborted || !track) return;
+    // Do not discard the user's authorized track on a temporary interruption.
+    // When the capture page is hidden, disable the local camera and stop sending.
+    track.enabled = visible;
+    const paused = !visible || !!track.muted;
+    if (paused === state.paused) return;
+    update({ paused, live: false, message: "" });
+    void syncVideo();
+  }
+
+  function setVisible(next: boolean) {
+    visible = next;
+    updateAvailability();
   }
 
   function stopCamera(message = "") {
     if (signal.aborted || (!state.opening && !state.stream)) return;
     ++cameraRequest;
     state.stream?.getTracks().forEach(track => track.stop());
-    update({ stream: null, opening: false, live: false, message });
+    update({ stream: null, opening: false, paused: false, live: false, message });
     void syncVideo();
   }
 
@@ -107,10 +137,14 @@ export function createCaptureSession(
         if (!signal.aborted && request === cameraRequest) stopCamera("摄像头不可用，请重新开启。");
         return;
       }
-      track.onended = track.onmute = () => {
-        if (state.stream === stream) stopCamera("摄像头已中断。请保持页面在前台，重新开启摄像头。");
+      track.onended = () => {
+        if (state.stream === stream) stopCamera("设备已停止摄像头。请检查摄像头权限后重新开启。");
       };
-      update({ stream, opening: false });
+      track.onmute = track.onunmute = () => {
+        if (state.stream === stream) updateAvailability();
+      };
+      track.enabled = visible;
+      update({ stream, opening: false, paused: !visible || !!track.muted });
       void syncVideo();
     } catch (error) {
       if (request !== cameraRequest) return;
@@ -128,9 +162,14 @@ export function createCaptureSession(
     control.onclose = control.onerror = () => close(disconnected);
     control.onmessage = ({ data }) => {
       if (data === "bye") return close("展示端已结束配对。");
+      if (data === "retry" && state.stream && state.algo && !state.live && !state.paused && state.message) {
+        update({ message: "" });
+        void syncVideo();
+        return;
+      }
       if (data !== "algo" && data !== "relay") return;
       if (state.algo === (data === "algo")) return;
-      update({ algo: data === "algo", live: false });
+      update({ algo: data === "algo", live: false, message: state.stream ? "" : state.message });
       void syncVideo();
     };
     function connected() {
@@ -138,7 +177,8 @@ export function createCaptureSession(
       clearTimeout(timer);
       token = "";
       update({ phase: "connected" });
-      report();
+      if (state.algo) void syncVideo();
+      else report();
     }
     control.onopen = connected;
     if (control.readyState === "open") connected();
@@ -158,8 +198,19 @@ export function createCaptureSession(
       const pc = peer = createPeer();
       pc.ondatachannel = ({ channel }) => attach(channel);
       pc.onconnectionstatechange = pc.oniceconnectionstatechange = () => {
-        if ([pc.connectionState, pc.iceConnectionState].some(s => ["closed", "failed", "disconnected"].includes(s))) {
-          close(disconnected);
+        if (signal.aborted) return;
+        const states = [pc.connectionState, pc.iceConnectionState];
+        if (states.some(s => s === "closed" || s === "failed")) return close(disconnected);
+        if (state.phase !== "connected") return;
+        if (states.includes("disconnected")) {
+          if (state.reconnecting) return;
+          reconnectTimer = setTimeout(() => close(disconnected), 15000);
+          update({ reconnecting: true, live: false });
+          void syncVideo();
+        } else if (state.reconnecting && states.some(s => s === "connected" || s === "completed")) {
+          clearTimeout(reconnectTimer);
+          update({ reconnecting: false });
+          void syncVideo();
         }
       };
       const joined = await pairRequest<{ offer: string; token: string }>("join", { code }, signal);
@@ -178,5 +229,5 @@ export function createCaptureSession(
     }
   }
 
-  return { connect, openCamera, stopCamera, close };
+  return { connect, openCamera, stopCamera, setVisible, close };
 }

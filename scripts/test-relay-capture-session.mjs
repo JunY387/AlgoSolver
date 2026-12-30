@@ -149,25 +149,101 @@ test("cancelling while permission is pending disposes the late stream without pa
   assert.deepEqual(f.calls, []);
 });
 
-test("connection loss and replacement failure stop the camera and the sender", async t => {
-  for (const cause of ["peer", "ice", "channel", "video"]) {
+test("a temporary pause cannot turn into permission loss or override an explicit stop", async t => {
+  const f = fixture(t);
+  await f.pair(true);
+  const camera = f.cameras[0];
+  f.receive("algo");
+  await settle();
+  const first = f.replacements.at(-1);
+  f.session.setVisible(false);
+  await settle();
+  assert.equal(first.readyState, "ended");
+  assert.equal(camera.readyState, "live");
+  assert.equal(camera.enabled, false);
+  assert.equal(f.messages.at(-1), "paused");
+  f.session.setVisible(true);
+  await settle();
+  assert.equal(camera.enabled, true);
+  assert.equal(f.state.live, true);
+  camera.muted = true;
+  camera.onmute();
+  await settle();
+  assert.equal(f.state.live, false);
+  f.receive("relay");
+  camera.muted = false;
+  camera.onunmute();
+  await settle();
+  assert.equal(f.messages.at(-1), "standby");
+  f.session.stopCamera();
+  f.session.setVisible(false);
+  f.session.setVisible(true);
+  f.receive("algo");
+  f.receive("retry");
+  await settle();
+  assert.equal(f.state.stream, null);
+  assert.equal(f.cameras.length, 1);
+  assert.equal(f.messages.at(-1), "off");
+});
+
+test("sender errors are recoverable from the display without reopening the camera", async t => {
+  const f = fixture(t);
+  await f.pair(true);
+  const replace = f.video.sender.replaceTrack;
+  f.video.sender.replaceTrack = async () => { throw new Error("failed"); };
+  f.receive("algo");
+  await settle();
+  assert.equal(f.state.phase, "connected");
+  assert.equal(f.messages.at(-1), "retry");
+  f.video.sender.replaceTrack = replace;
+  f.receive("retry");
+  await settle();
+  assert.equal(f.state.live, true);
+  assert.equal(f.cameras.length, 1);
+  assert.equal(f.messages.at(-1), "live");
+});
+
+test("brief network interruptions release only the outgoing track and keep the original pairing", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture(t);
+  await f.pair(true);
+  f.receive("algo");
+  await settle();
+  const first = f.replacements.at(-1);
+  f.peer.connectionState = "disconnected";
+  f.peer.onconnectionstatechange();
+  assert.equal(f.state.reconnecting, true);
+  assert.equal(first.readyState, "ended");
+  t.mock.timers.tick(8000);
+  f.peer.connectionState = "connected";
+  f.peer.onconnectionstatechange();
+  await settle();
+  t.mock.timers.tick(16000);
+  assert.equal(f.state.live, true);
+  assert.equal(f.state.reconnecting, false);
+  assert.equal(f.cameras.length, 1);
+  assert.equal(f.cameras[0].readyState, "live");
+  f.peer.connectionState = "disconnected";
+  f.peer.onconnectionstatechange();
+  t.mock.timers.tick(16000);
+  assert.equal(f.state.phase, "idle");
+  assert.equal(f.cameras[0].readyState, "ended");
+});
+
+test("permanent connection loss stops the camera and the sender", async t => {
+  for (const cause of ["peer", "ice", "channel"]) {
     const f = fixture(t);
     await f.pair(true);
     f.receive("algo");
     await settle();
     const sent = f.replacements.at(-1);
     if (cause === "peer") {
-      f.peer.connectionState = "disconnected";
+      f.peer.connectionState = "failed";
       f.peer.onconnectionstatechange();
     } else if (cause === "ice") {
       f.peer.iceConnectionState = "failed";
       f.peer.oniceconnectionstatechange();
-    } else if (cause === "channel") f.channel.onclose();
-    else {
-      f.video.sender.replaceTrack = async () => { throw new Error("failed"); };
-      f.receive("relay");
-      await settle();
-    }
+    } else f.channel.onclose();
     assert.equal(f.state.phase, "idle");
     assert.equal(sent.readyState, "ended");
     assert.equal(f.cameras[0].readyState, "ended");

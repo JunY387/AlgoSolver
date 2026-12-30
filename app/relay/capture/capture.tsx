@@ -24,12 +24,19 @@ async function getCamera() {
   }
 }
 
-function Preview({ stream }: { stream: MediaStream }) {
+function Preview({ stream, paused }: { stream: MediaStream; paused: boolean }) {
   const ref = useRef<HTMLVideoElement>(null);
   useEffect(() => {
     const video = ref.current!;
     video.srcObject = stream;
-    // Prevent mobile auto-lock while the user has left the preview in front.
+    return () => { video.srcObject = null; };
+  }, [stream]);
+
+  useEffect(() => {
+    if (paused) return;
+    // A wake lock is released by the browser on backgrounding. Request it
+    // again on return without reopening or remounting the camera.
+    void ref.current?.play().catch(() => {});
     let released = false;
     let lock: WakeLockSentinel | undefined;
     navigator.wakeLock?.request("screen").then(result => {
@@ -39,9 +46,8 @@ function Preview({ stream }: { stream: MediaStream }) {
     return () => {
       released = true;
       void lock?.release();
-      video.srcObject = null;
     };
-  }, [stream]);
+  }, [paused, stream]);
   return <video className={s.preview} ref={ref} aria-label="本机摄像头预览" autoPlay muted playsInline />;
 }
 
@@ -49,22 +55,17 @@ export default function Capture() {
   const [code, setCode] = useState("");
   const [state, setState] = useState(initial);
   const session = useRef<ReturnType<typeof createCaptureSession> | null>(null);
-  const { phase, stream, opening, algo, live, message } = state;
+  const { phase, stream, opening, paused, reconnecting, algo, live, message } = state;
   const idle = phase === "idle";
   const paired = phase === "connected";
 
   useEffect(() => {
     const hide = () => session.current?.close("已离开收录页面，请重新配对。");
-    const offline = () => session.current?.close("网络已断开。请恢复网络后重新配对。");
-    const visibility = () => {
-      if (document.hidden) session.current?.stopCamera("切到后台时已关闭摄像头，请在前台重新开启。");
-    };
+    const visibility = () => session.current?.setVisible(!document.hidden);
     window.addEventListener("pagehide", hide);
-    window.addEventListener("offline", offline);
     document.addEventListener("visibilitychange", visibility);
     return () => {
       window.removeEventListener("pagehide", hide);
-      window.removeEventListener("offline", offline);
       document.removeEventListener("visibilitychange", visibility);
       session.current?.close();
     };
@@ -77,11 +78,13 @@ export default function Capture() {
       if (next.phase === "connected") setCode("");
       setState(next);
     });
+    session.current.setVisible(!document.hidden);
     void session.current.connect(withCamera);
   }
 
-  const status = opening ? "正在开启摄像头" : !paired ? "正在配对" : live ? "正在传送画面" :
-    !stream ? "摄像头已关闭" : algo ? "正在切换画面" : "摄像头待命";
+  const status = opening ? "正在开启摄像头" : !paired ? "正在配对" : reconnecting ? "连接恢复中" :
+    paused ? "摄像头暂时暂停" : live ? "正在传送画面" : !stream ? "摄像头已关闭" :
+    algo && message ? "等待重试" : algo ? "正在切换画面" : "摄像头已开 · 待命";
 
   return (
     <div className={styles.page}>
@@ -99,12 +102,12 @@ export default function Capture() {
             <input id="capture-code" inputMode="numeric" pattern="[0-9]{6}" autoComplete="one-time-code"
               placeholder="000000" required value={code}
               onChange={event => setCode(event.target.value.normalize("NFKC").replace(/\D/g, "").slice(0, 6))} />
-            <p>两台设备需连接同一局域网。配对后摄像头在本机预览，只有展示端切到 Algo Solver 时才会传送画面。</p>
+            <p>两台设备需连接同一局域网。首次配对后请保持此页在前台，摄像头将持续开启。之后只需操作展示端，切到 Algo Solver 时自动传送画面。</p>
             <button type="submit" className={s.primary} disabled={code.length !== 6}>
               <Camera size={18} />开启摄像头并连接
             </button>
             <button type="button" disabled={code.length !== 6} onClick={() => connect(false)}>
-              <Link2 size={18} />仅连接，稍后开启相机
+              <Link2 size={18} />仅测试连接（不开相机）
             </button>
           </form>
         ) : (
@@ -117,11 +120,12 @@ export default function Capture() {
                 {status}
               </span>
             </div>
-            {stream && <Preview stream={stream} />}
-            <p>{!paired ? "请保持收录端和展示端页面打开。" : !stream ?
+            {stream && <Preview stream={stream} paused={paused} />}
+            <p>{!paired ? "请保持收录端和展示端页面打开。" : reconnecting ? "正在尝试恢复原连接，请保持此页打开。" :
+              paused ? "画面已暂停，恢复后将自动继续。" : !stream ?
               (algo ? "展示端正在等待题目画面。开启相机后将立即传送。" : "相机关闭时，展示端无法接收画面。") :
               algo ? "将镜头对准题目，尽量让文字清晰完整。展示端返回 Relay 后会停止传送。"
-                : "仅在本机预览。切到 Algo Solver 后，这里的画面会自动传送至展示端。"}</p>
+                : "仅在本机预览。展示端可随时切换，无需再次开相机或输入配对码。"}</p>
             <div className={s.actions}>
               {paired && (stream || opening ?
                 <button type="button" onClick={() => session.current?.stopCamera()}>
@@ -139,7 +143,7 @@ export default function Capture() {
         {message && <p className={s.message} role="alert">{message}</p>}
         <p className={s.note}>
           <ShieldCheck size={17} />
-          本机不收音。请在获得同意后拍摄练习题，识别时题目截图会发送给 OpenAI。切到后台会关闭摄像头。
+          本机不收音。请在获得同意后拍摄练习题，识别时题目截图会发送给 OpenAI。切到后台会暂停画面，回到前台自动恢复。要结束采集，请关闭摄像头或断开连接。
         </p>
       </main>
     </div>

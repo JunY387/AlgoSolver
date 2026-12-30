@@ -39,7 +39,7 @@ export function useCameraPair() {
     link.current = null;
     setState({ phase: "idle" });
   }
-  return { state, begin, active, toggle, end };
+  return { state, begin, active, toggle, end, retryVideo: () => link.current?.retryVideo() };
 }
 
 export function CameraControls({ pair }: { pair: ReturnType<typeof useCameraPair> }) {
@@ -68,9 +68,14 @@ export function CameraControls({ pair }: { pair: ReturnType<typeof useCameraPair
         {paired ? <>
           <span role="status" className={s.state} data-live={state.camera === "live"}>
             {state.camera === "off" ? <CameraOff size={16} /> : <Camera size={16} />}
-            收录端已连接 · {state.camera === "off" ? "相机未开" :
-              state.camera === "live" ? "画面传输中" : active ? "等待画面" : "相机待命"}
+            {state.camera === "reconnecting" ? "收录端连接恢复中…" :
+              "收录端已连接 · " + (state.camera === "off" ? "相机未开" : state.camera === "paused" ? "画面暂停" :
+                state.camera === "retry" ? "传送中断" : state.camera === "live" ? "画面传输中" :
+                  active ? "等待画面" : "相机已开，待命中")}
           </span>
+          {state.camera === "retry" && <button type="button" onClick={pair.retryVideo}>
+            <RefreshCw size={15} />重试传送
+          </button>}
           <button type="button" className={s.disconnect} onClick={end}>
             <Link2Off size={15} />断开收录端
           </button>
@@ -93,7 +98,7 @@ export function CameraControls({ pair }: { pair: ReturnType<typeof useCameraPair
                 <a target="_blank" rel="noopener noreferrer" href={origin + "/relay/capture"}>
                   {origin || window.location.origin}/relay/capture <ExternalLink size={13} />
                 </a>，5 分钟内输入此码。</p>
-              <p>配对后保持相机预览。切到 Algo Solver 才会向此端传送画面。</p>
+              <p>首次选「开启摄像头并连接」。配对成功后无需再输码，切到 Algo Solver 时自动传送画面。</p>
             </div>
           </>}
           {state.phase === "preparing" && <span role="status">正在生成配对码…</span>}

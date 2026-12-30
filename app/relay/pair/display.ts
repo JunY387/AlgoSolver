@@ -1,7 +1,7 @@
 import { createPeer, gatherSdp, pairRequest } from "./peer";
 
 type Room = { code: string; token: string; expiresAt: number };
-type Camera = "standby" | "live" | "off";
+type Camera = "standby" | "live" | "off" | "paused" | "retry" | "reconnecting";
 export type PairState =
   | { phase: "idle"; error?: string }
   | { phase: "preparing" | "connecting" }
@@ -20,6 +20,7 @@ export function connectDisplay(origin: string, update: (state: PairState) => voi
   let peer: RTCPeerConnection | undefined;
   let channel: RTCDataChannel | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let incoming: MediaStream | null = null;
   let camera: Camera = "off";
   let solving = false;
@@ -35,6 +36,7 @@ export function connectDisplay(origin: string, update: (state: PairState) => voi
     if (signal.aborted) return;
     abort.abort();
     clearTimeout(timer);
+    clearTimeout(reconnectTimer);
     eraseRoom();
     try {
       if (channel?.readyState === "open") channel.send("bye");
@@ -47,10 +49,17 @@ export function connectDisplay(origin: string, update: (state: PairState) => voi
 
   function publish() {
     if (signal.aborted || channel?.readyState !== "open") return;
-    const live = solving && camera === "live";
+    const interrupted = reconnectTimer !== undefined;
+    const live = !interrupted && solving && camera === "live";
     incoming?.getTracks().forEach(track => { track.enabled = live; });
-    update({ phase: "paired", camera: live ? "live" : camera === "off" ? "off" : "standby",
+    update({ phase: "paired", camera: interrupted ? "reconnecting" : camera,
       stream: live ? incoming : null });
+  }
+
+  function retryVideo() {
+    if (!solving || camera !== "retry" || channel?.readyState !== "open" || signal.aborted) return;
+    try { channel.send("retry"); }
+    catch { close(lost); }
   }
 
   function setMode(algo: boolean) {
@@ -58,7 +67,7 @@ export function connectDisplay(origin: string, update: (state: PairState) => voi
     if (channel?.readyState !== "open" || signal.aborted) return;
     // On return, detach from the solver synchronously, even if the remote
     // camera takes a moment to acknowledge replaceTrack(null).
-    if (!algo && camera === "live") camera = "standby";
+    if (!algo && (camera === "live" || camera === "retry")) camera = "standby";
     publish();
     try { channel.send(algo ? "algo" : "relay"); }
     catch { close(lost); }
@@ -93,8 +102,20 @@ export function connectDisplay(origin: string, update: (state: PairState) => voi
       track.onended = () => close(lost);
       publish();
     };
-    peer.onconnectionstatechange = () => {
-      if (peer && ["failed", "disconnected", "closed"].includes(peer.connectionState)) close(lost);
+    peer.onconnectionstatechange = peer.oniceconnectionstatechange = () => {
+      if (!peer || signal.aborted) return;
+      const states = [peer.connectionState, peer.iceConnectionState];
+      if (states.some(s => s === "failed" || s === "closed")) return close(lost);
+      if (channel?.readyState !== "open") return;
+      if (states.includes("disconnected")) {
+        if (reconnectTimer !== undefined) return;
+        reconnectTimer = setTimeout(() => close(lost), 15000);
+        publish();
+      } else if (reconnectTimer !== undefined && states.some(s => s === "connected" || s === "completed")) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = undefined;
+        setMode(solving);
+      }
     };
     channel = peer.createDataChannel("relay");
     channel.onopen = () => {
@@ -105,8 +126,8 @@ export function connectDisplay(origin: string, update: (state: PairState) => voi
     channel.onclose = channel.onerror = () => close(lost);
     channel.onmessage = ({ data }) => {
       if (data === "bye") return close(lost);
-      if (data === "off" || data === "standby" || data === "live") {
-        camera = data === "live" && !solving ? "standby" : data;
+      if (data === "off" || data === "standby" || data === "live" || data === "paused" || data === "retry") {
+        camera = (data === "live" || data === "retry") && !solving ? "standby" : data;
         publish();
       }
     };
@@ -119,5 +140,5 @@ export function connectDisplay(origin: string, update: (state: PairState) => voi
   }
 
   void start().catch(fail);
-  return { setMode, close };
+  return { setMode, retryVideo, close };
 }
