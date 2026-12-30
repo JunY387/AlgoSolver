@@ -2,8 +2,10 @@
 .line, .state, .code, .info, .site form { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
 .line { justify-content: flex-end; margin-left: auto; }
 .line button, .site button { min-height: 40px; padding: 7px 13px; font-size: .89rem; }
-.line .switch { background: #143b58; color: white; border-color: #143b58; }
-.line .switch:enabled:hover { background: #205276; }
+.line .switch, .wrap .back { background: #143b58; color: white; border-color: #143b58; }
+.line .switch:enabled:hover, .wrap .back:enabled:hover { background: #205276; }
+.wrap .back { order: -1; font-size: .87rem; padding: 5px 12px; min-height: 34px; }
+.hint { color: var(--muted); font-size: .84rem; }
 .line .disconnect, .code button { background: transparent; color: var(--muted); border-color: transparent; padding: 6px; font-size: .82rem; }
 .state { font-size: .84rem; font-weight: 600; color: #15644c; gap: 6px; }
 .state[data-live="true"] { color: #a43c2f; }
@@ -36,3 +38,4 @@
 @media (max-width: 480px) {
   .state { flex-basis: 100%; }
 }
+.line[data-solving="true"] button { min-height: 34px; padding-block: 5px; }

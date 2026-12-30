@@ -36,9 +36,16 @@
 .title, .head { justify-content: space-between; }
 .title { margin-bottom: 16px; flex-wrap: wrap; justify-content: flex-start; gap: 10px 16px; }
 .title .status button { color: #9f3d32; padding: 4px 8px; font-size: .8rem; min-height: 32px; }
-.title[data-sticky="true"] {
-  position: sticky; top: 0; z-index: 2; margin-top: -10px; margin-bottom: 6px;
-  padding-block: max(10px, env(safe-area-inset-top)) 10px; background: #f1f5f9;
+.room[data-solving="true"] {
+  display: flex; flex-direction: column; height: 100dvh; max-width: none; padding: 0;
+}
+.room[data-solving="true"] .title {
+  margin: 0; background: #f9fbfd; border-bottom: 1px solid var(--border);
+  padding: max(7px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) 7px max(16px, env(safe-area-inset-left));
+  gap: 6px 12px; overflow: auto; max-height: 48dvh; flex-shrink: 0;
+}
+.room[data-solving="true"] iframe {
+  display: block; flex: 1; width: 100%; min-height: 0; border: 0; background: #eef3ef;
 }
 .intro { margin: -7px 0 18px; font-size: .93rem; color: var(--muted); line-height: 1.6; }
 .title h1 { margin: 0; font-size: clamp(1.55rem, 3.2vw, 2rem); letter-spacing: -.04em; line-height: 1.25; }

@@ -1,6 +1,6 @@
 "use client";
 
-import { lazy, memo, Suspense, useState } from "react";
+import { useState } from "react";
 import {
   AudioLines, BookOpen, ChevronRight, Lightbulb, LoaderCircle, Mic,
   Play, RefreshCw, ShieldCheck, Square, Trash2, Volume2,
@@ -9,11 +9,10 @@ import { Draft } from "./draft";
 import { ShareDisplay } from "./share-display";
 import Practice from "./practice";
 import { CameraControls, useCameraPair } from "./pair/controls";
+import SolverFrame from "./solver/frame";
 import type { useRelay, Turn } from "./use-relay";
 import styles from "./relay.module.css";
 import s from "./room.module.css";
-
-const Solver = memo(lazy(async () => ({ default: (await import("./solver/panel")).SolverPanel })));
 
 export default function RelayRoom({ relay }: { relay: ReturnType<typeof useRelay> }) {
   const pair = useCameraPair();
@@ -54,7 +53,7 @@ export default function RelayRoom({ relay }: { relay: ReturnType<typeof useRelay
     turns.length ? "已停止" : "本机就绪";
 
   return (
-    <main className={s.room}>
+    <main className={s.room} data-solving={solving}>
       {local && !solving && <nav className={s.tabs} aria-label="练习方式">
         <button type="button" aria-pressed={!practice} onClick={() => setPractice(false)}>
           <AudioLines size={17} />实时收音
@@ -69,8 +68,8 @@ export default function RelayRoom({ relay }: { relay: ReturnType<typeof useRelay
         {busy || camera.phase !== "idle" ? <button disabled title="请先停止收音并断开收录端"><Volume2 size={17} />灵敏度测试</button>
           : <a href="/relay/test"><Volume2 size={17} />灵敏度测试</a>}
       </nav>}
-      <div className={s.title} data-sticky={solving && camera.phase === "paired"}>
-        <h1>{solving ? "Algo Solver" : "Relay 展示端"}</h1>
+      <div className={s.title}>
+        {!solving && <h1>Relay 展示端</h1>}
         {local && <span role="status" className={s.status} data-on={online} data-active={busy}>
           {phase === "loading" ? <LoaderCircle className="spinner" size={16} /> : <i />}{status}
           {solving && busy && <button type="button" disabled={phase === "stopping"} onClick={relay.stop}>
@@ -79,12 +78,7 @@ export default function RelayRoom({ relay }: { relay: ReturnType<typeof useRelay
         </span>}
         <CameraControls pair={pair} />
       </div>
-      {pair.opened && <div hidden={!solving}>
-        <Suspense fallback={<p role="status">正在加载 Algo Solver…</p>}>
-          <Solver active={solving} paired={camera.phase === "paired"}
-            stream={solving && camera.phase === "paired" ? camera.stream : null} />
-        </Suspense>
-      </div>}
+      {solving && <SolverFrame stream={camera.phase === "paired" ? camera.stream : null} onBack={pair.toggle} />}
       {showPractice ? (
         <section hidden={solving} className={styles.main}>
           <h1>英语模拟面试</h1>

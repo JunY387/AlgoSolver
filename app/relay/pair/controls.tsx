@@ -8,14 +8,12 @@ import s from "./controls.module.css";
 export function useCameraPair() {
   const [state, setState] = useState<PairState>({ phase: "idle" });
   const [active, setActive] = useState(false);
-  const [opened, setOpened] = useState(false);
   const link = useRef<ReturnType<typeof connectDisplay> | null>(null);
 
   useEffect(() => {
     function end() {
       link.current?.close();
       link.current = null;
-      setOpened(false);
       setActive(false);
     }
     window.addEventListener("pagehide", end);
@@ -33,7 +31,6 @@ export function useCameraPair() {
 
   function toggle() {
     link.current?.setMode(!active);
-    setOpened(true);
     setActive(!active);
   }
 
@@ -42,7 +39,7 @@ export function useCameraPair() {
     link.current = null;
     setState({ phase: "idle" });
   }
-  return { state, begin, active, opened, toggle, end };
+  return { state, begin, active, toggle, end };
 }
 
 export function CameraControls({ pair }: { pair: ReturnType<typeof useCameraPair> }) {
@@ -63,7 +60,11 @@ export function CameraControls({ pair }: { pair: ReturnType<typeof useCameraPair
 
   return (
     <section className={s.wrap} aria-label="摄像头收录">
-      <div className={s.line}>
+      {active && <button type="button" className={s.back} onClick={toggle}>
+        <ArrowLeft size={17} />返回 Relay
+      </button>}
+      <div className={s.line} data-solving={active}>
+        {active && state.phase === "idle" && <span className={s.hint}>相机扫描请先配对收录端</span>}
         {paired ? <>
           <span role="status" className={s.state} data-live={state.camera === "live"}>
             {state.camera === "off" ? <CameraOff size={16} /> : <Camera size={16} />}
@@ -75,9 +76,9 @@ export function CameraControls({ pair }: { pair: ReturnType<typeof useCameraPair
           </button>
         </> : pending ? <button type="button" onClick={end}>取消配对</button>
           : <button type="button" onClick={() => start(origin)}><Smartphone size={17} />配对收录端</button>}
-        <button type="button" className={s.switch} onClick={toggle} aria-pressed={active}>
-          {active ? <><ArrowLeft size={17} />返回 Relay</> : <><CodeXml size={18} />切到 Algo Solver</>}
-        </button>
+        {!active && <button type="button" className={s.switch} onClick={toggle}>
+          <CodeXml size={18} />切到 Algo Solver
+        </button>}
       </div>
       {!paired && detail && <div className={s.details}>
         <div className={s.info}>

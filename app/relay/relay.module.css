@@ -11,6 +11,7 @@
   border-bottom: 1px solid var(--border);
   background: #f9fbfd;
 }
+.page:has(> main[data-solving="true"]) > .header { display: none; }
 
 .bar, .main {
   max-width: 920px;
