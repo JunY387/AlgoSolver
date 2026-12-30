@@ -11,12 +11,14 @@
   border-bottom: 1px solid var(--border);
   background: #f9fbfd;
 }
+.page:has(> main[data-solving="true"]) > .header { display: none; }
 
 .bar, .main {
   max-width: 920px;
   margin: auto;
   padding-inline: max(24px, env(safe-area-inset-left)) max(24px, env(safe-area-inset-right));
 }
+.bar { max-width: 1140px; }
 
 .bar, .actions, .progress, .brand, .back, .page button, .scenes {
   display: flex;
@@ -51,6 +53,9 @@
 }
 
 .back { min-height: 40px; padding: 7px 12px; font-size: .875rem; }
+.library { display: flex; gap: 8px; align-items: center; }
+.library button { min-height: 40px; padding: 7px 12px; font-size: .875rem; }
+.library button[data-enabled="true"] { color: #14614f; background: #e4f5ef; border-color: #b4e0d3; }
 .back:hover, .page button:enabled:hover { background: #eaf2f9; }
 .page :focus-visible { outline: 3px solid #3792c0; outline-offset: 3px; }
 
@@ -103,6 +108,9 @@
 .main .note { margin-top: 14px; font-size: .85rem; }
 
 @media (max-width: 640px) {
+  .bar { flex-wrap: wrap; }
+  .library { gap: 5px; flex-wrap: wrap; }
+  .library button, .library .back { font-size: .8rem; padding: 5px 8px; gap: 4px; }
   .bar, .main { padding-inline: max(14px, env(safe-area-inset-left)) max(14px, env(safe-area-inset-right)); }
   .bar { min-height: 63px; padding-block: max(10px, env(safe-area-inset-top)) 10px; }
   .scenes { gap: 6px; margin: 20px 0 12px; }

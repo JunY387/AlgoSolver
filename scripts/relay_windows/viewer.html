@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Relay · 独立展示</title>
+<style>
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+:root {
+  font: 16px/1.6 "Segoe UI","PingFang SC","Microsoft YaHei UI",system-ui,sans-serif;
+  background: #f1f5f9; color: #172f43; --accent: #145e84; --line: #d8e3ec; --muted: #506678;
+  --left: max(16px, env(safe-area-inset-left)); --right: max(16px, env(safe-area-inset-right));
+}
+body,h1,h2,p,pre { margin: 0 }
+body { height: 100vh; height: 100dvh; display: flex; flex-direction: column }
+header { background: #f9fbfd; border-bottom: 1px solid var(--line) }
+.bar,main { margin-inline: auto; width: min(1260px,100%); padding-inline: var(--left) var(--right) }
+.bar,.brand,.heading,#status { display: flex; gap: 10px; align-items: center }
+.bar { padding-block: max(12px,env(safe-area-inset-top)) 12px; min-height: 66px }
+.brand { font-size: 1.2rem; font-weight: 750; white-space: nowrap }
+.brand svg { background: #163751; width: 36px; height: 36px; padding: 6px; border-radius: 11px }
+#status { margin-left: auto; font-size: .9rem; color: var(--muted); overflow-wrap: anywhere }
+#status::before { content: ""; width: 8px; height: 8px; flex: none; border-radius: 50%; background: #249c7b }
+input,button { font: inherit; border-radius: 10px; border: 1px solid var(--line); background: white }
+button { padding: 7px 14px; cursor: pointer; font-size: .9rem; color: #344e63; font-weight: 600 }
+button:hover { background: #edf5fb }
+button:disabled { opacity: .55; cursor: default }
+:focus-visible { outline: 3px solid #3792c0; outline-offset: 3px }
+#entry { flex: 1; display: grid; place-items: center; padding-block: 22px max(42px,env(safe-area-inset-bottom)) }
+form,section { background: white; border: 1px solid var(--line); border-radius: 18px; box-shadow: 0 8px 24px #14395c08 }
+form { width: min(420px,100%); padding: clamp(20px,5vw,36px); min-width: 0 }
+h1 { font-size: 1.65rem; line-height: 1.3; margin-bottom: 8px }
+form p { font-size: .94rem; color: var(--muted) }
+label { display: block; margin-block: 24px 6px; font-size: .9rem; font-weight: 600 }
+input {
+  width: 100%; font: 650 clamp(1.5rem,7vw,2rem)/1.2 ui-monospace,Consolas,monospace;
+  padding: 12px 0 12px .32em; letter-spacing: .32em; text-align: center; background: #f7fbff; color: #163751;
+}
+input::placeholder { color: #a1b6c8 }
+form button { margin-top: 16px; width: 100%; min-height: 46px; background: var(--accent); border: none; color: white; font-size: 1rem }
+form button:enabled:hover { background: #0f496b }
+#notice:not(:empty) { color: #9a3825; margin-top: 12px }
+#screen {
+  flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0,35fr) minmax(0,65fr);
+  gap: 16px; padding-block: 20px max(20px,env(safe-area-inset-bottom));
+}
+section { min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden }
+.heading { justify-content: space-between; padding: 14px 20px; border-bottom: 1px solid #e7edf3 }
+h2 { font-size: 1.03rem }
+small { color: var(--muted) }
+.pane { padding: 18px 20px; overflow: auto; overflow-wrap: anywhere; overscroll-behavior: contain }
+#history p { border-bottom: 1px solid #eaf0f4; padding: 12px 4px; white-space: pre-wrap }
+#history p:first-child { padding-top: 0 }
+#history .current,#question { color: var(--accent); font-weight: 650 }
+#partial { margin-bottom: 12px; padding: 10px; border-left: 3px solid #80bddc; background: #f3f8fc }
+.empty { color: var(--muted); font-size: .95rem }
+#question { margin-bottom: 12px }
+#answer { font-size: clamp(1.07rem,1.65vw,1.35rem); line-height: 1.65; white-space: pre-wrap }
+code { font: .92em/1.5 ui-monospace,Consolas,monospace }
+pre { background: #172f43; color: #f1f8ff; padding: 14px; border-radius: 10px; margin-block: 12px; white-space: pre-wrap; tab-size: 4 }
+@media (max-width: 700px) and (orientation: portrait) {
+  #screen { grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(0,2fr) minmax(0,5fr) }
+}
+@media (max-width: 700px), (max-height: 540px) {
+  .bar { min-height: 50px; gap: 8px; padding-block: max(6px,env(safe-area-inset-top)) 6px }
+  .brand { font-size: 1.05rem; gap: 6px }
+  .brand svg { width: 30px; height: 30px; border-radius: 9px }
+  #status,button { font-size: .82rem }
+  #leave { padding: 7px 10px; white-space: nowrap }
+  #screen { padding-block: 8px max(8px,env(safe-area-inset-bottom)); gap: 8px }
+  section { border-radius: 12px }
+  .heading { padding: 7px 12px }
+  h2 { font-size: .95rem }
+  .pane { padding: 10px 12px }
+  #history,#question { font-size: .94rem }
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <div class="brand">
+      <svg aria-hidden="true" viewBox="0 0 24 24" stroke="#9bdcff" stroke-width="2" stroke-linecap="round">
+        <path d="M2 10v4m4-8v12m4-16v20m4-14v8m4-12v16m4-10v4"/>
+      </svg>
+      Relay
+    </div>
+    <span id="status" role="status" hidden></span>
+    <button id="leave" type="button" hidden>退出展示</button>
+  </div>
+</header>
+<main id="entry">
+  <form id="join" autocomplete="off">
+    <h1>独立展示</h1>
+    <p>输入 Relay 主窗口的六位配对码。连接后可把这个窗口拖到本机外接屏幕。</p>
+    <label for="code">配对码</label>
+    <input id="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required
+      placeholder="······" autocomplete="off" aria-describedby="notice">
+    <button id="connect" disabled>连接</button>
+    <p id="notice" role="alert"></p>
+  </form>
+</main>
+<main id="screen" hidden>
+  <section>
+    <div class="heading"><h2>实时转写</h2></div>
+    <div class="pane" id="transcript" tabindex="0">
+      <p id="partial" hidden></p>
+      <div id="history"></div>
+      <p id="waiting" class="empty">等待语音…</p>
+    </div>
+  </section>
+  <section>
+    <div class="heading"><h2>参考回答</h2><small id="source"></small></div>
+    <div class="pane" id="draft" tabindex="0">
+      <p id="question"></p>
+      <div id="answer"></div>
+      <p id="hint" class="empty">识别到提问后，回答会显示在这里。</p>
+    </div>
+  </section>
+</main>
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+const code = el("code"), connect = el("connect");
+let socket, timeout, paired = false, currentId, lastAnswer, lastHistory;
+
+// Build text nodes only, including for code-like text from the model.
+function renderAnswer(text) {
+  const fragment = document.createDocumentFragment();
+  text.split("```").forEach((block, i) => {
+    if (!block) return;
+    if (i % 2) {
+      const pre = document.createElement("pre");
+      pre.appendChild(document.createElement("code")).textContent = block.replace(/^[\w+#.-]*\n/, "");
+      fragment.append(pre);
+    } else {
+      for (const part of block.trim().split(/(\*\*[^*]+\*\*|`[^`]+`)/g)) {
+        const n = part.startsWith("**") && part.endsWith("**") ? 2 : part.startsWith("`") && part.endsWith("`") ? 1 : 0;
+        if (!n) fragment.append(part);
+        else fragment.appendChild(document.createElement(n === 2 ? "strong" : "code")).textContent = part.slice(n, -n);
+      }
+    }
+  });
+  el("answer").replaceChildren(fragment);
+}
+
+function render({ status, partial, turns, selected }) {
+  const rows = turns.slice().reverse();
+  const current = rows.find(t => t.id === selected) || rows.find(t => t.question || t.answer || t.pending);
+  el("status").textContent = status || "已连接";
+  el("partial").hidden = !partial;
+  el("partial").textContent = partial || "";
+  el("waiting").hidden = !!(rows.length || partial);
+  const historyKey = JSON.stringify(rows.map(t => [t.id, t.text]));
+  const changed = currentId !== current?.id;
+  if (changed || historyKey !== lastHistory) {
+    lastHistory = historyKey;
+    el("history").replaceChildren(...rows.map(t => {
+      const p = document.createElement("p");
+      p.textContent = t.text;
+      if (t.id === current?.id) p.className = "current";
+      return p;
+    }));
+    el("transcript").scrollTop = 0;
+  }
+  if (changed) el("draft").scrollTop = 0;
+  currentId = current?.id;
+  el("question").textContent = current?.text || "";
+  el("source").textContent = current?.source === "card" ? "Relay 题库" : current?.source === "model" ? "本地生成" : "";
+  el("hint").textContent = !current ? "识别到提问后，回答会显示在这里。" :
+    current.pending ? "正在生成回答…" : current.answer ? "" : "本次生成已停止。";
+  const answer = current?.answer || "";
+  if (answer !== lastAnswer) {
+    lastAnswer = answer;
+    renderAnswer(answer);
+  }
+}
+
+function reset(message) {
+  clearTimeout(timeout);
+  const previous = socket;
+  socket = null;
+  previous?.close();
+  paired = false;
+  currentId = lastAnswer = lastHistory = undefined;
+  for (const id of ["history", "answer", "partial", "question", "source", "status"]) el(id).replaceChildren();
+  el("partial").hidden = true;
+  el("waiting").hidden = false;
+  el("hint").textContent = "识别到提问后，回答会显示在这里。";
+  el("screen").hidden = el("leave").hidden = el("status").hidden = true;
+  el("entry").hidden = false;
+  code.value = "";
+  code.disabled = false;
+  connect.disabled = true;
+  connect.textContent = "连接";
+  el("notice").textContent = message;
+}
+
+code.oninput = () => {
+  code.value = code.value.replace(/[^0-9]/g, "");
+  connect.disabled = code.value.length !== 6;
+  el("notice").textContent = "";
+};
+el("join").onsubmit = event => {
+  event.preventDefault();
+  if (socket || !/^[0-9]{6}$/.test(code.value)) return;
+  connect.disabled = code.disabled = true;
+  connect.textContent = "连接中…";
+  const offline = "无法连接。请在本机 Relay 主窗口开启独立展示。";
+  try { socket = new WebSocket("ws://" + location.host + "/view"); }
+  catch { reset(offline); return; }
+  const ws = socket;
+  timeout = setTimeout(() => reset(offline), 10000);
+  ws.onopen = () => {
+    if (ws !== socket) return;
+    ws.send(code.value);
+    code.value = "";
+  };
+  ws.onmessage = event => {
+    if (ws !== socket) return;
+    try {
+      const msg = JSON.parse(event.data);
+      if (msg.type === "error") reset(msg.message);
+      else if (msg.type === "paired") {
+        clearTimeout(timeout);
+        paired = true;
+        el("entry").hidden = true;
+        el("status").textContent = "已连接";
+        el("screen").hidden = el("leave").hidden = el("status").hidden = false;
+      } else if (paired && msg.type === "snapshot") render(msg);
+    } catch { reset("未能读取展示内容，请重新配对。"); }
+  };
+  ws.onclose = ws.onerror = () => {
+    if (ws === socket) reset(paired ? "展示已断开。请使用主窗口的新配对码重新连接。" : offline);
+  };
+};
+el("leave").onclick = () => reset("已退出展示。");
+window.addEventListener("pagehide", () => reset(""));
+</script>
+</body>
+</html>

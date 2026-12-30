@@ -1,0 +1,6 @@
+.panel { margin-top: 10px; color: var(--muted); font-size: .83rem; }
+.line, .details { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; }
+.panel button { min-height: 34px; font-size: .85rem; padding: 6px 10px; color: var(--blue); }
+.line button { border-color: transparent; background: transparent; }
+.details { margin-top: 6px; background: white; border: 1px solid var(--border); border-radius: 12px; padding: 10px 16px; }
+.details output { color: #123e5c; font: bold 1.4rem/1.5 Consolas, monospace; letter-spacing: .12em; }

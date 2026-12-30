@@ -14,6 +14,11 @@ mkdirSync(audio, { recursive: true });
 copyFileSync(new URL("Practice.wav", resources), new URL("Practice.wav", audio));
 cpSync(new URL("PracticeClips/", resources), new URL("PracticeClips/", audio), { recursive: true });
 
+if (command === "dev" && process.platform === "win32") {
+  const { startRelay } = await import("./relay_windows/launch.mjs");
+  startRelay();
+}
+
 if (managedLinux && command === "build") {
   const result = spawnSync("bash", [
     fileURLToPath(new URL("./build-verified.sh", import.meta.url)), ...args,
