@@ -251,6 +251,10 @@ test("spoken explanation is opt-in and never changes the rendered or copied sour
     assert.doesNotMatch(html, /我直接读取|额外空间|返回代码|<dialog/);
     assert.equal(html.match(/<code[^>]*>([\s\S]*?)<\/code>/)[1].replace(/<[^>]+>/g, ""), code);
   }
+  const warning = render({ analysis: { ...analysis, message: "候选代码 · 请核对原模板。" }, onCopy() {} });
+  assert.match(warning, /候选代码 · 请核对原模板。/);
+  assert.match(warning, /打开分析/);
+  assert.equal(warning.match(/<code[^>]*>([\s\S]*?)<\/code>/)[1].replace(/<[^>]+>/g, ""), code);
   assert.doesNotMatch(render({ analysis: { approach: "  " } }), /打开分析/);
   assert.doesNotMatch(render({ choice: true, answer: "A", analysis }), /打开分析/);
   assert.doesNotMatch(render({ stage: "solving", analysis }), /打开分析/);
@@ -553,17 +557,131 @@ const filledEntry = [entryQuestion.template, ...methodBody.map(line => "        
 async function submitEntry(t, candidates, question = entryQuestion) {
   const calls = [];
   t.mock.method(globalThis, "fetch", async (_url, init) => {
-    const code = candidates[calls.length];
+    const candidate = candidates[calls.length];
     calls.push(JSON.parse(init.body));
-    assert.ok(code, "unexpected extra attempt");
+    assert.ok(candidate, "unexpected extra attempt");
+    if (candidate instanceof Response) return candidate;
     return modelResponse({ ...question, selectedOptions: [], status: "solved", summary: "查找下标。",
-      statement: "不应覆盖收录的题面", approach: "使用哈希表。", complexity: "O(n)", message: "", code });
+      statement: "不应覆盖收录的题面", approach: "使用哈希表。", complexity: "O(n)", message: "",
+      ...(typeof candidate === "string" ? { code: candidate } : candidate) });
   });
   const response = await solve(new Request(site + "/api/solve-recognized", {
     method: "POST", headers: { "content-type": "application/json", "x-openai-key": key }, body: JSON.stringify(question),
   }));
   return { response, result: await response.json(), calls };
 }
+
+const maxQuestion = {
+  ...entryQuestion, title: "最大子数组和",
+  statement: "返回非空连续子数组的最大和。示例输入：nums = [-2,1,-3,4,-1,2,1,-5,4]，输出：6。",
+  template: "class Solution:\n    def maxSubArray(self, nums: list[int]) -> int:",
+  editor: { mode: "acm", coverage: "complete" },
+};
+const maxAnswer = [
+  maxQuestion.template,
+  "        best = total = nums[0]",
+  "        for value in nums[1:]:",
+  "            total = max(value, total + value)",
+  "            best = max(best, total)",
+  "        return best",
+].join("\n");
+
+test("maxSubArray from a saved scan overrides an incorrect ACM hint before generation and validation", async t => {
+  const { response, result, calls } = await submitEntry(t, [maxAnswer, maxAnswer], maxQuestion);
+  assert.equal(response.status, 200, result.error);
+  assert.equal(calls.length, 1);
+  assert.equal(JSON.parse(calls[0].input[0].content[0].text).editor.mode, "function");
+  assert.match(calls[0].instructions, /本题由评测平台调用/);
+  assert.equal(result.editor.mode, "function");
+  assert.equal(result.editor.template, maxQuestion.template);
+  assert.equal(result.code, maxAnswer);
+  assert.equal(result.message, "");
+});
+
+test("numbered editor and photo solve use the captured method rather than the ACM hint", async t => {
+  const rows = maxQuestion.template.split("\n").map((text, i) => row(i + 1, text, 100 + i * 24));
+  const editor = editorReport(rows, { editorCoverage: "complete", editorAtEnd: true });
+  assert.equal((await scan("editor", [editor])).body.mode, "function");
+  t.mock.method(globalThis, "fetch", async () => modelResponse({
+    ...maxQuestion, ...editor, status: "solved", summary: "最大子数组和。", selectedOptions: [],
+    code: maxAnswer, approach: "记录以当前数结尾的最大和。", complexity: "O(n)",
+  }));
+  const body = new FormData();
+  body.set("photo", new Blob([Buffer.from(png, "base64")], { type: "image/png" }), "frame.png");
+  const response = await solvePhoto(new Request(site + "/api/solve", {
+    method: "POST", headers: { "x-openai-key": key }, body,
+  }));
+  const result = await response.json();
+  assert.equal(response.status, 200, result.error);
+  assert.equal(result.editor.mode, "function");
+  assert.equal(result.code, maxAnswer);
+  assert.equal(result.message, "");
+});
+
+test("an ACM template with a helper class keeps real input, output and its driver", async t => {
+  const driver = "\n\ndef main():\n    print(Solution().maxSubArray(list(map(int, input().split()))))\n\nmain()";
+  const question = { ...maxQuestion, template: maxQuestion.template + "\n        pass" + driver,
+    editor: { mode: "function", coverage: "complete" } };
+  const { result, calls } = await submitEntry(t, [maxAnswer + driver], question);
+  assert.equal(JSON.parse(calls[0].input[0].content[0].text).editor.mode, "acm");
+  assert.equal(result.code, maxAnswer + driver);
+  assert.equal(result.editor.template, question.template);
+  assert.equal(result.message, "");
+});
+
+test("a verified, uncalled ACM driver gets exactly one call while ambiguous drivers are left alone", async t => {
+  const driver = "def main():\n    print(int(input()) + 1)";
+  const question = { ...maxQuestion, title: "加一", statement: "输入一个整数，输出加一后的结果。",
+    template: "def main():\n    pass" };
+  const { result, calls } = await submitEntry(t, [driver], question);
+  assert.equal(calls.length, 1);
+  assert.equal(result.code, driver + "\n\nmain()");
+  assert.equal(result.editor.template, question.template);
+  assert.equal(result.message, "");
+  const { completePythonDriver } = appModule("python-template-guard.ts");
+  for (const code of [driver + "\nmain()", driver + "\nif __name__ == '__main__':\n    main()",
+    driver.replace("main()", "main(n)"), "def main():\n    return 5", driver + "\ndef solve():\n    print(1)",
+    driver + "\nrun(main)", maxAnswer]) {
+    assert.equal(completePythonDriver(code), code);
+  }
+});
+
+test("a real ACM entry warning never hides the candidate, even if a retry fails", async t => {
+  const question = { ...maxQuestion, title: "加一", statement: "标准输入一个整数，标准输出加一后的结果。",
+    template: "", editor: { mode: "acm", coverage: "complete" } };
+  const code = "def add(n):\n    return n + 1";
+  for (const [name, retry] of Object.entries({
+    invalid: code, network: new Response("upstream", { status: 502 }), unreadable: { status: "unreadable", code: "" },
+    unrelated: { title: "两数之和", code: filledEntry },
+  })) {
+    await t.test(name, async part => {
+      const { response, result, calls } = await submitEntry(part, [code, retry], question);
+      assert.equal(calls.length, 2);
+      assert.equal(response.status, 200);
+      assert.equal(result.status, "solved");
+      assert.equal(result.code, code);
+      assert.equal(result.statement, question.statement);
+      assert.match(result.message, /候选代码.*标准输入输出/);
+    });
+  }
+});
+
+test("a matching code answer is still visible when the explanation is incomplete", async t => {
+  const { response, result } = await submitEntry(t, [{ code: maxAnswer, approach: "", complexity: "" }], maxQuestion);
+  assert.equal(response.status, 200);
+  assert.equal(result.code, maxAnswer);
+  assert.match(result.message, /讲解不完整/);
+});
+
+test("no fallback is invented for an empty response or another question", async t => {
+  for (const candidate of [{ code: "" }, { title: "两数之和", code: filledEntry }]) {
+    await t.test(candidate.title || "empty", async part => {
+      const { response, result } = await submitEntry(part, [candidate, candidate], maxQuestion);
+      assert.equal(response.status, 502);
+      assert.ok(!result.code);
+    });
+  }
+});
 
 test("a captured two-line Solution signature is preserved and only the body is added", async t => {
   for (const extra of ["", "\nprint(Solution().twoSum([2, 7], 9))", "\n    # sample\nif __name__ == '__main__':\n    print('example')"]) {
@@ -606,10 +724,13 @@ test("body repair preserves literal whitespace and cannot wrap an unrelated decl
 test("invalid statements outside the empty method cannot alter the template or leak repair instructions to the user", async t => {
   const bad = filledEntry + "\n    return [1, 2]";
   const { response, result, calls } = await submitEntry(t, [bad, bad]);
-  assert.equal(response.status, 502);
+  assert.equal(response.status, 200);
   assert.equal(calls.length, 2);
-  assert.match(result.error, /题面和原代码均已保留/);
-  assert.doesNotMatch(result.error, /删除|原第|多加|修正候选/);
+  assert.equal(result.code, bad);
+  assert.equal(result.editor.template, entryQuestion.template);
+  assert.equal(result.statement, entryQuestion.statement);
+  assert.match(result.message, /候选代码.*原模板/);
+  assert.doesNotMatch(result.message, /删除|原第|多加|修正候选/);
 });
 
 test("existing implementations and real template drivers stay protected, even when they end in print", async t => {

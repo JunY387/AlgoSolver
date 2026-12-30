@@ -67,6 +67,22 @@ test("scanner, photo and paired display preserve code, line numbers and Chinese 
   assert.deepEqual(history.useScanHistory().records.find(item => item.id === "incomplete").sourceRows, sparse);
 });
 
+test("candidate notices stay separate from the answer in camera, photo and paired display history", async () => {
+  const { history } = fixture();
+  const answer = { ...solved, readingCode: false, code: "def f():\n    return 1", message: "候选答案，请核对原模板。" };
+  const entry = history.historyFromEntry({ historyId: "camera", phase: "solved", savedAt: 1, problem: answer, answer });
+  await history.savePhotoHistory(answer, "photo");
+  await history.saveDisplayHistory({ ...answer, historyId: "viewer" }, 1);
+  const records = history.useScanHistory().records;
+  assert.equal(records.length, 2);
+  for (const record of [entry, ...records]) {
+    assert.equal(record.code, answer.code);
+    assert.equal(record.message, answer.message);
+  }
+  await history.saveDisplayHistory({ ...answer, historyId: "viewer", message: undefined }, 2);
+  assert.equal(history.useScanHistory().records.find(record => record.id === "viewer").message, undefined);
+});
+
 test("Markdown escapes embedded fences and keeps both copyable source and gutter offsets", () => {
   const { pdf } = fixture();
   const text = pdf.buildReadCodeMarkdown(solved);

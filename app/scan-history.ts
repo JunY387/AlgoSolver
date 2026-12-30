@@ -9,6 +9,7 @@ export type HistoryRecord = SessionPdfProblem & {
   id: string;
   savedAt: number;
   phase: ScanEntry["phase"];
+  message?: string;
   statementPhoto?: string;
   // Local captures are available for comparison, never copied from a paired display.
   readFrames?: { lines?: string[]; numbers?: number[]; image?: string }[];
@@ -100,7 +101,7 @@ function fromAnswer(answer: Answer, id: string, savedAt: number, statementPhoto?
     stitched: answer.stitched, inferredLines: answer.inferredLines, assumptions: answer.assumptions, frameCount: answer.frameCount,
     statement: answer.statement, statementPhoto, summary: answer.summary, approach: answer.approach,
     complexity: answer.complexity, code: answer.code, options: answer.options, selectedOptions: answer.selectedOptions,
-    editor: answer.editor };
+    editor: answer.editor, message: answer.message };
 }
 
 function observeOtherTabs(database: IDBDatabase) {
@@ -191,7 +192,7 @@ export function historyFromEntry(entry: ScanEntry): HistoryRecord {
     readFrames: entry.readFrames,
     title: readingCode && answer?.title ? answer.title : entry.problem.title, kind: entry.problem.kind,
     statement: entry.statementTranscript || entry.problem.statement,
-    statementPhoto: entry.statementPhoto, code: answer?.code ?? "",
+    statementPhoto: entry.statementPhoto, code: answer?.code ?? "", message: answer?.message,
     summary: answer?.summary ?? (readingCode ? "" : entry.problem.summary),
     approach: answer?.approach ?? "", complexity: answer?.complexity ?? "", editor: answer?.editor,
     options: answer?.options ?? entry.problem.options, selectedOptions: answer?.selectedOptions ?? [] };
@@ -215,7 +216,7 @@ export async function saveDisplayHistory(snapshot: DisplaySnapshot, revision: nu
     readingCode: snapshot.readingCode, firstLine: snapshot.stitched ? 1 : snapshot.firstLine ?? sourceRows?.[0]?.line, sourceRows,
     unnumbered: snapshot.unnumbered, stitched: snapshot.stitched, inferredLines: snapshot.inferredLines,
     assumptions: snapshot.assumptions, frameCount: snapshot.frameCount,
-    title, kind, statement, statementPhoto, options, selectedOptions, code,
+    title, kind, statement, statementPhoto, options, selectedOptions, code, message: snapshot.message,
     summary: snapshot.readingCode && !code ? "" : summary, approach, complexity, editor },
     snapshot.historyVersion ?? revision, false);
 }

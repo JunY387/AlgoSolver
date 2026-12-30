@@ -35,6 +35,7 @@ export const displaySnapshotSchema = z.object({
   complexity: z.string().max(4_000),
   options: z.array(option).max(26),
   selectedOptions: z.array(label).max(26),
+  message: z.string().max(1200).optional(),
   error: z.string().max(1200).optional(),
   statementPhoto: sourcePhoto.optional(),
   editorPhoto: sourcePhoto.optional(),

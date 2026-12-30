@@ -55,6 +55,7 @@ function ProblemDetail({ detail }: { detail: HistoryRecord }) {
       <ArchivePhoto detail={detail} />
     </section>
     <section>
+      {detail.code && detail.message && <p className="message notice" role="status">{detail.message}</p>}
       {detail.code ? <><h3>Python 代码</h3><div className="code-block"><pre tabIndex={0}><GuidedCode text={detail.code} highlight /></pre></div></>
         : <><h3>答案</h3><p>{detail.selectedOptions?.length ? detail.selectedOptions.join("、") : "尚未生成答案。"}</p></>}
       {detail.phase === "solved" && detail.code && <AnalysisButton analysis={detail} />}

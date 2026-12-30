@@ -22,6 +22,7 @@ function displaySnapshot(entry: ScanEntry, includePhotos: boolean): DisplaySnaps
     editorPhoto: includePhotos && entry.phase !== "solved" ? entry.editorPhoto : undefined,
     code: answer?.code ?? "", approach: answer?.approach.slice(0, 24_000) ?? "",
     complexity: answer?.complexity.slice(0, 4000) ?? "",
+    message: entry.phase === "solved" && answer?.code && !entry.readingCode ? answer.message?.slice(0, 1200) || undefined : undefined,
     options: answer?.options ?? problem.options, selectedOptions: answer?.selectedOptions ?? [],
     error: entry.error?.slice(0, 1200), editorRows: entry.readingCode || entry.phase === "solved" ? undefined : entry.editorCollection?.rows,
   };

@@ -308,6 +308,19 @@ export function inspectPythonProgram(source: string) {
   return { definitions, classes, moduleCalls, guardedCalls, moduleIo, executableIo };
 }
 
+// A generated script may define its entire stdin/stdout driver but omit the
+// last call. Only supply it for plain declarations with a single clear entry.
+export function completePythonDriver(code: string, required?: string) {
+  const root = pythonStatements(code);
+  if (root.some(row => row.code && !/^(?:import|from|def|class)\s/u.test(row.code))) return code;
+  const entries = root.filter(row => /^def\s+(?:main|solve)\s*\(\s*\)\s*(?:->\s*None\s*)?:$/u.test(row.code));
+  if (entries.length !== 1) return code;
+  const name = functionHeader.exec(entries[0].code)?.[1];
+  if (!name || (required && name !== required)) return code;
+  const completed = code.trimEnd() + "\n\n" + name + "()";
+  return inspectPythonProgram(completed).executableIo ? completed : code;
+}
+
 /**
  * Keep every captured implemented statement at its original scope. Only a stub's
  * replacement slot and new module declarations may introduce statements.

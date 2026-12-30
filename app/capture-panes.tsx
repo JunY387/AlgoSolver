@@ -47,7 +47,7 @@ type CapturePanesProps = {
   legacyCode?: string;
   collectingEditor?: boolean;
   answer?: string;
-  analysis?: CodeAnalysis & { summary?: string };
+  analysis?: CodeAnalysis & { summary?: string; message?: string };
   unnumbered?: boolean;
   frameCount?: number;
   readFrames?: readonly ReadFrame[];
@@ -69,7 +69,7 @@ export default function CapturePanes({ stage, title, statement, statementPhoto, 
         readFrames={readFrames} frameCount={frameCount} separatePages={separatePages} pending={currentStage === "solving"} />;
   }
   if (currentStage === "solved" && !choice && answer !== undefined) {
-    return <AnswerPanel code={answer} analysis={analysis} onCopy={onCopy} copyMessage={copyMessage} />;
+    return <AnswerPanel code={answer} analysis={analysis} notice={analysis?.message || undefined} onCopy={onCopy} copyMessage={copyMessage} />;
   }
   const showStatement = currentStage === "statement";
   return (

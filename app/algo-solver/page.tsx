@@ -267,7 +267,7 @@ export default function AlgoSolver() {
 
   function openSavedAnswer(record: HistoryRecord) {
     if (scan.isBusy()) return;
-    const result: Answer = { ...record, status: "solved", message: "", options: record.options?.slice(), selectedOptions: record.selectedOptions?.slice() };
+    const result: Answer = { ...record, status: "solved", message: record.message ?? "", options: record.options?.slice(), selectedOptions: record.selectedOptions?.slice() };
     const entryId = `saved:${record.id}`;
     openAnswer(result, entryId);
     if (!result.readingCode && voiceEnabled && voiceAvailable) {
