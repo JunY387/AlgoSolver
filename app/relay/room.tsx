@@ -8,12 +8,11 @@ import {
 import { Draft } from "./draft";
 import { ShareDisplay } from "./share-display";
 import Practice from "./practice";
-import { useRelay, type Turn } from "./use-relay";
+import type { useRelay, Turn } from "./use-relay";
 import styles from "./relay.module.css";
 import s from "./room.module.css";
 
-export default function RelayRoom() {
-  const relay = useRelay();
+export default function RelayRoom({ relay }: { relay: ReturnType<typeof useRelay> }) {
   const { phase, connection, turns, devices } = relay;
   const [practice, setPractice] = useState(false);
   const [chosen, setChosen] = useState("");
@@ -124,7 +123,7 @@ export default function RelayRoom() {
                   <RefreshCw size={14} />{online ? "刷新设备" : "重新连接"}
                 </button>
                 <button type="button" disabled={!online} onClick={() => start(true)}>
-                  <Play size={14} />内置样例
+                  <Play size={14} />{relay.personalized ? "试答自我介绍" : "内置样例"}
                 </button>
               </>}
             </div>

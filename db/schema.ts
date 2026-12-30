@@ -19,3 +19,20 @@ export const displayHistory = sqliteTable("display_history", {
   primaryKey({ columns: [table.writerHash, table.questionId] }),
   index("display_history_room_revision").on(table.writerHash, table.revision),
 ]);
+
+// Relay is a single-owner vault. Documents and filenames stay inside the
+// browser-encrypted payload. The unlock password and key never reach D1.
+export const relayBackground = sqliteTable("relay_background", {
+  id: integer("id").primaryKey(),
+  ownerHash: text("owner_hash").notNull(),
+  salt: text("salt").notNull(),
+  iv: text("iv").notNull(),
+  revision: integer("revision").notNull(),
+  writeId: text("write_id").notNull(),
+});
+
+export const relayBackgroundChunks = sqliteTable("relay_background_chunks", {
+  vaultId: integer("vault_id").notNull().references(() => relayBackground.id, { onDelete: "cascade" }),
+  position: integer("position").notNull(),
+  ciphertext: text("ciphertext").notNull(),
+}, table => [primaryKey({ columns: [table.vaultId, table.position] })]);

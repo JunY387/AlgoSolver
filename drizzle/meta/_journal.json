@@ -15,6 +15,13 @@
       "when": 1796552603178,
       "tag": "0001_display_history",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1798615404332,
+      "tag": "0002_relay_background",
+      "breakpoints": true
     }
   ]
 }

@@ -1,4 +1,4 @@
-"""Run against npm run dev. Uses a bundled recording, never the microphone."""
+"""Run against npm run dev. Uses bundled recordings, never the microphone."""
 
 import json
 import time
@@ -57,6 +57,20 @@ def main():
         assert answer["source"] == "model" and "def " in answer["text"]
         wait(first, "stopped")
         print(f"{backend}: Whisper partial + final, question detection and streamed Qwen answer passed.")
+
+        profile = dict(resume="I am Sam, a computer science student.",
+                       education="I studied computer science at Willow College.",
+                       projects=[dict(name="Sprout", description="I built a soil moisture dashboard in Python using SQLite.")])
+        first.send(json.dumps(dict(type="start", device="sample", listen="en", language="en", background=profile)))
+        turn = wait(first, "transcript")
+        assert turn["question"] and "introduction" in turn["text"].lower()
+        answer = wait(first, "answer")
+        while not answer["done"]:
+            answer = wait(first, "answer")
+        assert answer["source"] == "model"
+        assert any(word in answer["text"].lower() for word in ("willow", "sprout", "soil", "sam"))
+        wait(first, "stopped")
+        print(f"{backend}: Introduction clip and synthetic candidate context passed.")
 
 
 if __name__ == "__main__":

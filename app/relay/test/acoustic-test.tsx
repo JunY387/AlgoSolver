@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { AudioLines, LoaderCircle, Mic, RefreshCw, ShieldCheck, Square, Trash2, Volume2 } from "lucide-react";
 import { Draft } from "../draft";
 import { ShareDisplay } from "../share-display";
-import { useRelay, type Device } from "../use-relay";
+import type { useRelay, Device } from "../use-relay";
 import room from "../room.module.css";
 import s from "./test.module.css";
 
@@ -41,8 +41,7 @@ function Levels({ metrics }: { metrics: NonNullable<ReturnType<typeof useRelay>[
   );
 }
 
-export default function AcousticTest() {
-  const relay = useRelay();
+export default function AcousticTest({ relay }: { relay: ReturnType<typeof useRelay> }) {
   const { connection, phase, devices, outputs, recording, metrics, turns } = relay;
   const [micId, setMicId] = useState("");
   const [outputId, setOutputId] = useState("");

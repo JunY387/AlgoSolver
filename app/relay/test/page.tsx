@@ -1,7 +1,5 @@
 import type { Metadata } from "next";
-import { ArrowLeft, AudioLines } from "lucide-react";
-import styles from "../relay.module.css";
-import AcousticTest from "./acoustic-test";
+import Workspace from "../workspace";
 
 export const metadata: Metadata = {
   title: "麦克风灵敏度测试 · Relay",
@@ -9,18 +7,5 @@ export const metadata: Metadata = {
 };
 
 export default function TestPage() {
-  return (
-    <div className={styles.page}>
-      <header className={styles.header}>
-        <div className={styles.bar}>
-          <div className={styles.brand}>
-            <span><AudioLines size={25} aria-hidden="true" /></span>Relay
-          </div>
-          {/* Native navigation closes the recording session on pagehide. */}
-          <a className={styles.back} href="/relay"><ArrowLeft size={16} />返回 Relay</a>
-        </div>
-      </header>
-      <AcousticTest />
-    </div>
-  );
+  return <Workspace testing />;
 }

@@ -13,6 +13,7 @@ import numpy as np
 from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed
 
+import background
 import capture
 from acoustic import Recording, meter
 from dialogue import match_card, messages, should_answer
@@ -21,9 +22,10 @@ from pairing import Pairing
 from speech import Phrases, RESOURCES, sample_audio
 
 
-async def sample_frames():
+async def sample_frames(personal=False):
     # Feed a real voice clip at its original speed. No transcript is supplied.
-    audio = sample_audio(RESOURCES / "PracticeClips/Function.wav")
+    clip = "Introduction.wav" if personal else "Function.wav"
+    audio = sample_audio(RESOURCES / "PracticeClips" / clip)
     for i in range(0, len(audio), capture.SAMPLES):
         block = audio[i:i + capture.SAMPLES]
         yield np.pad(block, (0, capture.SAMPLES - len(block)))
@@ -69,13 +71,15 @@ runtime = Runtime()
 
 
 class Session:
-    def __init__(self, send, device, listen, language, *, mode="start", recording=None):
+    def __init__(self, send, device, listen, language, *, mode="start", recording=None, candidate=None):
         self.send = send
         self.device = device
         self.listen = listen
         self.language = language
         self.mode = mode
         self.recording = recording
+        self.background = background.prepare(candidate) if mode in ("start", "test") else []
+        self.personal_sample = device == "sample" and candidate is not None
         self.clips = asyncio.Queue(maxsize=8)
         self.questions = asyncio.Queue(maxsize=8)
         self.turns = []
@@ -91,7 +95,7 @@ class Session:
             await self.clips.put(None)
             return
         speech = Phrases()
-        source = sample_frames() if self.device == "sample" else capture.frames(self.device)
+        source = sample_frames(self.personal_sample) if self.device == "sample" else capture.frames(self.device)
         last_meter = 0
         async with aclosing(source):
             async for frame in source:
@@ -155,7 +159,8 @@ class Session:
 
     async def generate(self, turn):
         prior = [item for item in self.turns if item["id"] < turn["id"]]
-        prompt = messages(turn["text"], prior, self.language)
+        evidence = background.select(self.background, turn["text"], prior)
+        prompt = messages(turn["text"], prior, self.language, evidence)
         loop = asyncio.get_running_loop()
         chunks = asyncio.Queue()
 
@@ -224,6 +229,7 @@ class Session:
                     while not queue.empty():
                         queue.get_nowait()
                 self.turns.clear()
+                self.background.clear()
                 self.models = None
                 runtime.active = None
                 if runtime.idle:
@@ -265,6 +271,7 @@ async def handle(socket):
                 await task
             # A task cancelled before its first instruction cannot run its finally.
             if runtime.active is session:
+                session.background.clear()
                 runtime.active = None
                 with suppress(ConnectionClosed):
                     await send("stopped")
@@ -273,9 +280,12 @@ async def handle(socket):
         await list_devices()
         async for raw in socket:
             data = json.loads(raw)
+            del raw  # Don't retain the last profile-bearing wire message when idle.
             if not isinstance(data, dict):
                 break
             kind = data.get("type")
+            if kind not in ("start", "test") or runtime.active:
+                data.pop("background", None)
             if kind == "devices":
                 await list_devices()
             elif kind == "share":
@@ -300,7 +310,14 @@ async def handle(socket):
                     break
                 if kind == "start":
                     recording.clear()
-                runtime.active = session = Session(send, device, listen, language, mode=kind, recording=recording)
+                try:
+                    session = Session(send, device, listen, language, mode=kind, recording=recording,
+                                      candidate=data.pop("background", None))
+                except ValueError:
+                    await send("error", message="背景库格式有误或超过 160 KB，请检查资料或跳过背景库。")
+                    await send("stopped")
+                    continue
+                runtime.active = session
                 task = asyncio.create_task(session.run())
             elif kind == "stop":
                 await stop()

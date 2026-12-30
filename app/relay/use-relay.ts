@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { z } from "zod";
+import type { Background } from "./background/vault";
 
 const device = z.object({
   id: z.string(), kind: z.enum(["mic", "output"]), name: z.string(), default: z.boolean(),
@@ -78,7 +79,7 @@ function receive(s: Session, msg: z.infer<typeof incoming>): Session {
   }
 }
 
-export function useRelay() {
+export function useRelay(background?: Background) {
   const [state, setState] = useState(initial);
   const socket = useRef<WebSocket | null>(null);
 
@@ -130,7 +131,7 @@ export function useRelay() {
     };
     const hide = () => {
       close();
-      setState(s => ({ ...stopped(s), connection: "offline", recording: null, sharing: null }));
+      setState({ ...initial, connection: "offline" });
     };
     const show = (event: PageTransitionEvent) => { if (event.persisted) connect(); };
     window.addEventListener("pagehide", hide);
@@ -156,7 +157,7 @@ export function useRelay() {
 
   function start(device: string, listen: "auto" | "en" | "zh", language: "en" | "zh") {
     if (state.connection !== "ready" || state.phase !== "idle") return;
-    if (send({ type: "start", device, listen, language })) {
+    if (send({ type: "start", device, listen, language, background })) {
       setState(s => ({ ...s, phase: "loading", error: "" }));
     }
   }
@@ -166,7 +167,7 @@ export function useRelay() {
     }
   }
   function test(device: string, listen: "auto" | "en" | "zh", language: "en" | "zh") {
-    if (state.recording && state.phase === "idle" && send({ type: "test", device, listen, language })) {
+    if (state.recording && state.phase === "idle" && send({ type: "test", device, listen, language, background })) {
       setState(s => ({ ...s, phase: "loading", error: "", metrics: null }));
     }
   }
@@ -190,7 +191,15 @@ export function useRelay() {
     send({ type: "clear" });
     setState(s => ({ ...s, turns: [], partial: "", error: "", metrics: null, recording: null }));
   }
-  return { ...state, start, stop, refresh, ask, clear, record, test,
+  function forget() {
+    // Also end the backend session and any read-only mirror of personal answers.
+    const ws = socket.current;
+    socket.current = null;
+    ws?.close();
+    setState(initial);
+    connect();
+  }
+  return { ...state, personalized: !!background, start, stop, refresh, ask, clear, record, test, forget,
     finishRecording: () => send({ type: "finish" }),
     share: (enabled: boolean) => send({ type: enabled ? "share" : "unshare" }),
     publish: useCallback((snapshot: object) => send({ type: "snapshot", snapshot }), [send]),
