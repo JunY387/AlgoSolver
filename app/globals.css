@@ -39,6 +39,8 @@ button svg, h2 svg, summary svg { flex: none; }
 .icon-button:hover { background: #edf4ee; }
 .workspace { max-width: 920px; padding: 42px max(24px, env(safe-area-inset-right)) max(32px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left)); margin: auto; }
 .intro { margin-bottom: 27px; }
+.solver-back { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; margin: -12px 0 14px; color: var(--green); font-size: .92rem; font-weight: 600; text-decoration: none; }
+.solver-back:hover { text-decoration: underline; text-underline-offset: 4px; }
 .intro h1 { font-size: clamp(2rem, 4.3vw, 3.1rem); font-weight: 780; line-height: 1.16; letter-spacing: -.035em; margin: 0 0 9px; }
 .intro p { color: var(--muted); margin: 0; max-width: 36rem; }
 .panel { min-width: 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); box-shadow: 0 8px 22px #24483507; }

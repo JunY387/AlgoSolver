@@ -1,10 +1,18 @@
 import { spawnSync } from "node:child_process";
+import { copyFileSync, cpSync, mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { readExecutionProfile } from "./execution-profile.mjs";
 
 const [command, ...args] = process.argv.slice(2);
 if (!["dev", "build"].includes(command)) throw new Error("Expected dev or build.");
 const managedLinux = readExecutionProfile() === "managed-linux";
+
+// Publish only the practice audio from the bundled Relay source.
+const resources = new URL("../vendor/relay/Resources/", import.meta.url);
+const audio = new URL("../public/relay/", import.meta.url);
+mkdirSync(audio, { recursive: true });
+copyFileSync(new URL("Practice.wav", resources), new URL("Practice.wav", audio));
+cpSync(new URL("PracticeClips/", resources), new URL("PracticeClips/", audio), { recursive: true });
 
 if (managedLinux && command === "build") {
   const result = spawnSync("bash", [

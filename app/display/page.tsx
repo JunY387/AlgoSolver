@@ -174,7 +174,7 @@ export default function DisplayPage() {
     <div className="display-shell">
       <header className="topbar">
         <div className="topbar-inner">
-          <a className="brand" href="/" aria-label="算法题助手首页">
+          <a className="brand" href="/algo-solver" aria-label="算法题助手首页">
             <span className="brand-icon"><ScanLine size={21} /></span><span>算法题助手</span>
           </a>
           <div className="display-toolbar-actions">
