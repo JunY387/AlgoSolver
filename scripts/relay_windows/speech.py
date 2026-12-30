@@ -24,12 +24,20 @@ class Phrases:
         self.lead = deque(maxlen=9)
         self.frames = []
         self.voiced = self.pause = 0
+        self.noise = deque(maxlen=80)
+        self.threshold = .0005
 
     def feed(self, frame, rms):
-        detected = self.vad.is_speech((frame * 32767).astype("<i2").tobytes(), 16000)
-        voice = detected and rms > .0012
+        # Quiet external speakers can sit far below direct microphone speech.
+        # Boost only the VAD copy and keep the original for the level meter.
+        gain = min(8, 1 / max(float(np.max(np.abs(frame))), .001))
+        detected = self.vad.is_speech((frame * (32767 * gain)).astype("<i2").tobytes(), 16000)
+        voice = detected and rms > self.threshold
         if not self.frames:
             if not voice:
+                self.noise.append(rms)
+                if len(self.noise) >= 15:
+                    self.threshold = max(.0005, 1.8 * float(np.median(self.noise)))
                 self.lead.append(frame)
                 return
             self.frames.extend(self.lead)

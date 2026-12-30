@@ -91,3 +91,21 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.session.models)
         self.assertFalse(any(e["type"] == "transcript" for e in self.events))
         self.assertEqual(self.events[-1]["type"], "stopped")
+
+    async def test_quiet_speaker_with_low_room_noise(self):
+        self.models.phrases = iter(["How would you design a rate limiter?"])
+        rng = np.random.default_rng(77)
+        voice = sample_audio(RESOURCES / "Practice.wav") * .005
+        room = np.pad(voice, (16000, 16000))
+        room += rng.normal(0, .0002, len(room))
+
+        async def stream(_):
+            for i in range(0, len(room) - 480, 480):
+                yield room[i:i + 480]
+
+        with patch.object(server.capture, "frames", stream):
+            await asyncio.wait_for(self.session.run(), 4)
+        transcripts = [e for e in self.events if e["type"] == "transcript"]
+        self.assertEqual(len(transcripts), 1)
+        self.assertTrue(transcripts[0]["question"])
+        self.assertTrue(any(e.get("source") == "card" for e in self.events))

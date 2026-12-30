@@ -3,30 +3,14 @@
 import { useState } from "react";
 import {
   AudioLines, BookOpen, ChevronRight, Lightbulb, LoaderCircle, Mic,
-  MonitorSpeaker, Play, RefreshCw, ShieldCheck, Square, Trash2,
+  Play, RefreshCw, ShieldCheck, Square, Trash2, Volume2,
 } from "lucide-react";
+import { Draft } from "./draft";
+import { ShareDisplay } from "./share-display";
 import Practice from "./practice";
 import { useRelay, type Turn } from "./use-relay";
 import styles from "./relay.module.css";
 import s from "./room.module.css";
-
-function Draft({ turn }: { turn: Turn }) {
-  return (
-    <div key={turn.id} className={s.draft}>
-      <p className={s.prompt}>{turn.text}</p>
-      {turn.answer.split("```").map((block, i) => {
-        if (!block) return null;
-        if (i % 2) return <pre key={i}><code>{block.replace(/^[\w+#.-]*\n/, "")}</code></pre>;
-        return <div className={s.prose} key={i}>{block.trim().split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((part, j) =>
-          part.startsWith("**") && part.endsWith("**") ? <strong key={j}>{part.slice(2, -2)}</strong> :
-          part.startsWith("`") && part.endsWith("`") ? <code key={j}>{part.slice(1, -1)}</code> : part
-        )}</div>;
-      })}
-      {turn.pending ? <span className={s.working}><LoaderCircle className="spinner" size={16} />正在生成回答</span>
-        : !turn.answer && <span className={s.muted}>本次生成已停止。</span>}
-    </div>
-  );
-}
 
 export default function RelayRoom() {
   const relay = useRelay();
@@ -39,17 +23,19 @@ export default function RelayRoom() {
   const [selected, setSelected] = useState<number | null>(null);
   const busy = phase !== "idle";
   const online = connection === "ready";
-  const device = devices.find(d => d.id === chosen)
-    ?? devices.find(d => d.kind === "system" && d.default) ?? devices.find(d => d.default) ?? devices[0];
+  const device = chosen ? devices.find(d => d.id === chosen) : devices.find(d => d.default) ?? devices[0];
   const latest = turns.findLast(t => t.question || t.pending);
   const current = turns.find(t => t.id === selected) ?? latest;
   const local = connection !== "unsupported";
   const showPractice = !local || practice;
 
   function start(sample: boolean) {
+    const source = sample ? "sample" : device?.id;
+    if (!source) return;
     setSelected(null);
     setDemo(sample);
-    relay.start(sample ? "sample" : device.id, sample ? "en" : listen, language);
+    if (!sample) setChosen(source);
+    relay.start(source, sample ? "en" : listen, language);
   }
 
   function select(turn: Turn) {
@@ -67,12 +53,17 @@ export default function RelayRoom() {
     <main className={s.room}>
       {local && <nav className={s.tabs} aria-label="练习方式">
         <button type="button" aria-pressed={!practice} onClick={() => setPractice(false)}>
-          <AudioLines size={17} />实时练习
+          <AudioLines size={17} />实时收音
         </button>
         <button type="button" aria-pressed={practice} disabled={busy}
-          title={busy ? "请先停止收音" : undefined} onClick={() => setPractice(true)}>
+          title={busy ? "请先停止收音" : undefined} onClick={() => {
+            if (relay.sharing) relay.share(false);
+            setPractice(true);
+          }}>
           <BookOpen size={17} />语音题库
         </button>
+        {busy ? <button disabled title="请先停止收音"><Volume2 size={17} />灵敏度测试</button>
+          : <a href="/relay/test"><Volume2 size={17} />灵敏度测试</a>}
       </nav>}
       {showPractice ? (
         <section className={styles.main}>
@@ -84,25 +75,21 @@ export default function RelayRoom() {
       ) : (
         <>
           <div className={s.title}>
-            <h1>实时模拟面试</h1>
+            <h1>Relay 展示端</h1>
             <span role="status" className={s.status} data-on={online} data-active={busy}>
               {phase === "loading" ? <LoaderCircle className="spinner" size={16} /> : <i />}{status}
             </span>
           </div>
+          <p className={s.intro}>将本机麦克风靠近另一台电脑的扬声器。对方正常外放即可，转写和参考回答会显示在这里。</p>
           <section className={s.settings} aria-label="收音设置">
             <div className={s.controls}>
               <label>
-                <span>{device?.kind === "mic" ? <Mic size={16} /> : <MonitorSpeaker size={16} />}声音来源</span>
+                <span><Mic size={16} />本机物理麦克风</span>
                 <select disabled={busy || !devices.length} value={device?.id ?? ""} onChange={e => setChosen(e.target.value)}>
-                  {!devices.length && <option value="">{online ? "没有可用设备" : "等待连接"}</option>}
-                  {["system", "mic"].map(kind => (
-                    <optgroup key={kind} label={kind === "system" ? "系统声音" : "麦克风"}>
-                      {devices.filter(d => d.kind === kind).map(d => (
-                        <option key={d.id} value={d.id}>
-                          {kind === "system" ? "系统声音" : "麦克风"} · {d.name}{d.default ? "（默认）" : ""}
-                        </option>
-                      ))}
-                    </optgroup>
+                  {!devices.length && <option value="">{online ? "未找到麦克风" : "等待连接"}</option>}
+                  {!device && !!devices.length && <option value="" disabled>原麦克风已断开，请重新选择</option>}
+                  {devices.map(d => (
+                    <option key={d.id} value={d.id}>{d.name}{d.default ? "（默认）" : ""}</option>
                   ))}
                 </select>
               </label>
@@ -129,13 +116,15 @@ export default function RelayRoom() {
               </div>
               <span className={s.hint}>{phase === "loading" ? "首次加载约需十秒，加载完成后开始。"
                 : busy && demo ? "样例测试不打开音频设备。" : busy ? "停顿后识别提问并自动回答。"
-                : turns.length ? "开始新练习会清空本轮记录。" : "没有音源时可用内置语音测试。"}</span>
+                : turns.length ? "开始新练习会清空本轮记录。"
+                : online && !device ? "请连接麦克风并刷新设备。"
+                : "点击开始收音后，麦克风会收录周围的声音。"}</span>
               {!busy && <>
                 <button type="button" onClick={relay.refresh} disabled={connection === "connecting"}>
                   <RefreshCw size={14} />{online ? "刷新设备" : "重新连接"}
                 </button>
                 <button type="button" disabled={!online} onClick={() => start(true)}>
-                  <Play size={14} />样例测试
+                  <Play size={14} />内置样例
                 </button>
               </>}
             </div>
@@ -180,7 +169,8 @@ export default function RelayRoom() {
               </div>
             </section>
           </div>
-          <p className={s.privacy}><ShieldCheck size={16} />仅供模拟面试。请在对方同意后收音。音频和转写在本机处理，不保存录音。
+          <ShareDisplay relay={relay} selected={current?.id ?? null} status={status} />
+          <p className={s.privacy}><ShieldCheck size={16} />仅供模拟面试。收音前请征得参与者同意。音频、转写和回答仅在本机处理。
             {relay.backend && <span>Whisper · Qwen · {relay.backend}</span>}
           </p>
         </>

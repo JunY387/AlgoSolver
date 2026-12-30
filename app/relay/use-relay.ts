@@ -1,13 +1,19 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { z } from "zod";
 
 const device = z.object({
-  id: z.string(), kind: z.enum(["system", "mic"]), name: z.string(), default: z.boolean(),
+  id: z.string(), kind: z.enum(["mic", "output"]), name: z.string(), default: z.boolean(),
 });
 const incoming = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("ready"), devices: z.array(device) }),
+  z.object({ type: z.literal("ready"), devices: z.array(device), outputs: z.array(device) }),
+  z.object({ type: z.literal("recording") }),
+  z.object({ type: z.literal("recorded"), seconds: z.number(), peak: z.number() }),
+  z.object({ type: z.literal("calibrating"), backend: z.string() }),
+  z.object({ type: z.literal("playing") }),
+  z.object({ type: z.literal("measured"), noise: z.number(), signal: z.number(), peak: z.number() }),
+  z.object({ type: z.literal("sharing"), code: z.string(), paired: z.boolean() }),
   z.object({ type: z.literal("loading") }),
   z.object({ type: z.literal("listening"), backend: z.enum(["CUDA", "CPU"]) }),
   z.object({ type: z.literal("level"), value: z.number().min(0).max(1) }),
@@ -26,10 +32,15 @@ export type Turn = {
 };
 type Session = {
   connection: "connecting" | "ready" | "offline" | "unsupported";
-  phase: "idle" | "loading" | "listening" | "stopping";
+  phase: "idle" | "loading" | "listening" | "stopping" | "recording" | "calibrating" | "playing" | "analyzing";
+  outputs: Device[];
+  recording: { seconds: number; peak: number } | null;
+  metrics: { noise: number; signal: number; peak: number } | null;
+  sharing: { code: string; paired: boolean } | null;
   devices: Device[]; turns: Turn[]; backend: string; level: number; partial: string; error: string;
 };
 const initial: Session = {
+  outputs: [], recording: null, metrics: null, sharing: null,
   connection: "connecting", phase: "idle", devices: [], turns: [],
   backend: "", level: 0, partial: "", error: "",
 };
@@ -41,7 +52,13 @@ function stopped(s: Session): Session {
 
 function receive(s: Session, msg: z.infer<typeof incoming>): Session {
   switch (msg.type) {
-    case "ready": return { ...s, connection: "ready", devices: msg.devices, error: "" };
+    case "ready": return { ...s, connection: "ready", devices: msg.devices, outputs: msg.outputs, error: "" };
+    case "sharing": return { ...s, sharing: msg.code ? msg : null };
+    case "recording": return { ...s, phase: "recording", recording: null, metrics: null, turns: [], error: "" };
+    case "recorded": return { ...s, recording: msg };
+    case "calibrating": return { ...s, phase: "calibrating", backend: msg.backend };
+    case "playing": return { ...s, phase: "playing" };
+    case "measured": return { ...s, phase: "analyzing", level: 0, metrics: msg };
     case "loading": return { ...s, phase: s.phase === "stopping" ? "stopping" : "loading",
       backend: "", turns: [], partial: "", level: 0, error: "" };
     case "listening": return { ...s, phase: s.phase === "stopping" ? "stopping" : "listening", backend: msg.backend };
@@ -87,7 +104,7 @@ export function useRelay() {
       if (socket.current !== ws) return;
       socket.current = null;
       ws.close();
-      setState(s => ({ ...stopped(s), connection: "offline", error }));
+      setState(s => ({ ...stopped(s), connection: "offline", recording: null, sharing: null, error }));
     }
     ws.onclose = ws.onerror = () => disconnect("与本机 Relay 服务的连接已断开，请重新连接。");
     ws.onmessage = event => {
@@ -113,7 +130,7 @@ export function useRelay() {
     };
     const hide = () => {
       close();
-      setState(s => ({ ...stopped(s), connection: "offline" }));
+      setState(s => ({ ...stopped(s), connection: "offline", recording: null, sharing: null }));
     };
     const show = (event: PageTransitionEvent) => { if (event.persisted) connect(); };
     window.addEventListener("pagehide", hide);
@@ -125,7 +142,7 @@ export function useRelay() {
     };
   }, []);
 
-  function send(command: object) {
+  const send = useCallback((command: object) => {
     const ws = socket.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return false;
     try {
@@ -135,7 +152,7 @@ export function useRelay() {
       ws.close();
       return false;
     }
-  }
+  }, []);
 
   function start(device: string, listen: "auto" | "en" | "zh", language: "en" | "zh") {
     if (state.connection !== "ready" || state.phase !== "idle") return;
@@ -143,8 +160,18 @@ export function useRelay() {
       setState(s => ({ ...s, phase: "loading", error: "" }));
     }
   }
+  function record(device: string) {
+    if (state.phase === "idle" && send({ type: "record", device })) {
+      setState(s => ({ ...s, phase: "loading", recording: null, metrics: null, turns: [], error: "" }));
+    }
+  }
+  function test(device: string, listen: "auto" | "en" | "zh", language: "en" | "zh") {
+    if (state.recording && state.phase === "idle" && send({ type: "test", device, listen, language })) {
+      setState(s => ({ ...s, phase: "loading", error: "", metrics: null }));
+    }
+  }
   function stop() {
-    if (state.phase === "loading" || state.phase === "listening") {
+    if (state.phase !== "idle" && state.phase !== "stopping") {
       if (send({ type: "stop" })) setState(s => ({ ...s, phase: "stopping" }));
     }
   }
@@ -161,7 +188,11 @@ export function useRelay() {
   function clear() {
     if (state.phase !== "idle") return;
     send({ type: "clear" });
-    setState(s => ({ ...s, turns: [], partial: "", error: "" }));
+    setState(s => ({ ...s, turns: [], partial: "", error: "", metrics: null, recording: null }));
   }
-  return { ...state, start, stop, refresh, ask, clear };
+  return { ...state, start, stop, refresh, ask, clear, record, test,
+    finishRecording: () => send({ type: "finish" }),
+    share: (enabled: boolean) => send({ type: enabled ? "share" : "unshare" }),
+    publish: useCallback((snapshot: object) => send({ type: "snapshot", snapshot }), [send]),
+  };
 }

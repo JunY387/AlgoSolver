@@ -5,8 +5,8 @@ import RelayRoom from "./room";
 import styles from "./relay.module.css";
 
 export const metadata: Metadata = {
-  title: "Relay · 模拟面试",
-  description: "本机实时转写、模拟面试参考回答和英文语音练习。",
+  title: "Relay 展示端 · 模拟面试",
+  description: "用本机麦克风收录外放语音，实时显示转写与模拟面试参考回答。",
 };
 
 export default function RelayPage() {

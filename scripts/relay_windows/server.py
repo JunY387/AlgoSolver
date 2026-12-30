@@ -14,8 +14,10 @@ from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed
 
 import capture
+from acoustic import Recording, meter
 from dialogue import match_card, messages, should_answer
 from models import LocalModels
+from pairing import Pairing
 from speech import Phrases, RESOURCES, sample_audio
 
 
@@ -32,6 +34,7 @@ class Runtime:
     def __init__(self):
         self.active = None
         self.devices = []
+        self.outputs = []
         self.load = None
         self.idle = None
         self.asr_lock = threading.Lock()
@@ -66,11 +69,13 @@ runtime = Runtime()
 
 
 class Session:
-    def __init__(self, send, device, listen, language):
+    def __init__(self, send, device, listen, language, *, mode="start", recording=None):
         self.send = send
         self.device = device
         self.listen = listen
         self.language = language
+        self.mode = mode
+        self.recording = recording
         self.clips = asyncio.Queue(maxsize=8)
         self.questions = asyncio.Queue(maxsize=8)
         self.turns = []
@@ -79,6 +84,12 @@ class Session:
         self.listening = False
 
     async def read_audio(self):
+        if self.mode == "test":
+            # Only the second take from the physical microphone reaches Whisper.
+            audio = await self.recording.measure(self.device, self.send, self.models.device.upper())
+            await self.clips.put((True, audio))
+            await self.clips.put(None)
+            return
         speech = Phrases()
         source = sample_frames() if self.device == "sample" else capture.frames(self.device)
         last_meter = 0
@@ -90,7 +101,7 @@ class Session:
                 rms = float(np.sqrt(np.mean(frame ** 2)))
                 now = time.monotonic()
                 if now - last_meter >= .1:
-                    await self.send("level", value=min(1, rms * 10))
+                    await self.send("level", value=meter(rms))
                     last_meter = now
                 clip = speech.feed(frame, rms)
                 if clip and (clip[0] or self.clips.empty()):
@@ -127,11 +138,13 @@ class Session:
             if not final and not self.clips.empty():
                 continue
             text = await asyncio.to_thread(self.transcribe, pcm)
+            if not text and self.mode == "test":
+                raise RuntimeError("未能识别回放的问题，请靠近扬声器后重测。")
             if not final or not text:
                 await self.send("partial", text=text or "")
                 continue
             number += 1
-            question = should_answer(text, any(t["question"] for t in self.turns[-6:]))
+            question = self.mode == "test" or should_answer(text, any(t["question"] for t in self.turns[-6:]))
             turn = dict(id=number, text=text, question=question, answer="")
             self.turns.append(turn)
             self.turns = self.turns[-80:]
@@ -182,6 +195,9 @@ class Session:
     async def run(self):
         jobs = []
         try:
+            if self.mode == "record":
+                await self.recording.record(self.device, self.send)
+                return
             await self.send("loading")
             self.models = await runtime.models()
             jobs = [asyncio.create_task(work()) for work in (self.read_audio, self.recognize, self.answer)]
@@ -191,7 +207,9 @@ class Session:
         except Exception as error:
             # Never echo raw model errors, audio or transcripts to logs.
             print(f"Relay session failed: {type(error).__name__}", flush=True)
-            message = str(error) if isinstance(error, RuntimeError) and str(error).startswith(("无法", "所选", "声音")) else "收音或本地推理中断，请检查音频设备和可用显存后重试。"
+            message = (str(error) if isinstance(error, RuntimeError) and str(error).startswith(
+                ("无法", "所选", "声音", "请", "外放", "录音", "没有", "麦克风", "未能"))
+                else "收音或本地推理中断，请检查音频设备和可用显存后重试。")
             with suppress(ConnectionClosed):
                 await self.send("error", message=message)
         finally:
@@ -208,7 +226,10 @@ class Session:
                 self.turns.clear()
                 self.models = None
                 runtime.active = None
-                runtime.idle = asyncio.get_running_loop().call_later(120, runtime.release)
+                if runtime.idle:
+                    runtime.idle.cancel()
+                if runtime.load:
+                    runtime.idle = asyncio.get_running_loop().call_later(120, runtime.release)
             with suppress(ConnectionClosed):
                 await self.send("stopped")
 
@@ -226,11 +247,15 @@ async def handle(socket):
         if runtime.active is None:
             try:
                 runtime.devices = capture.devices()
+                runtime.outputs = capture.outputs()
             except (OSError, ValueError, RuntimeError):
                 runtime.devices = []
-        await send("ready", devices=runtime.devices)
+                runtime.outputs = []
+        await send("ready", devices=runtime.devices, outputs=runtime.outputs)
 
     session = task = None
+    recording = Recording()
+    share = Pairing(send)
 
     async def stop():
         if task and not task.done():
@@ -253,17 +278,29 @@ async def handle(socket):
             kind = data.get("type")
             if kind == "devices":
                 await list_devices()
-            elif kind == "start":
+            elif kind == "share":
+                await share.open()
+            elif kind == "unshare":
+                await share.close()
+            elif kind == "snapshot" and isinstance(data.get("snapshot"), dict):
+                await share.publish(data["snapshot"])
+            elif kind == "clear" and (not task or task.done()):
+                recording.clear()
+            elif kind == "finish" and session and runtime.active is session and session.mode == "record":
+                recording.finish.set()
+            elif kind in ("start", "record", "test"):
                 if runtime.active:
                     await send("error", message="已有页面在收音，请先在该页面停止。")
                     if runtime.active is not session:
                         await send("stopped")
                     continue
                 device = data.get("device")
-                listen, language = data.get("listen"), data.get("language")
+                listen, language = data.get("listen", "auto"), data.get("language", "en")
                 if not isinstance(device, str) or listen not in ("auto", "en", "zh") or language not in ("en", "zh"):
                     break
-                runtime.active = session = Session(send, device, listen, language)
+                if kind == "start":
+                    recording.clear()
+                runtime.active = session = Session(send, device, listen, language, mode=kind, recording=recording)
                 task = asyncio.create_task(session.run())
             elif kind == "stop":
                 await stop()
@@ -275,12 +312,15 @@ async def handle(socket):
         pass
     finally:
         await stop()
+        recording.clear()
+        with suppress(ConnectionClosed):
+            await share.close()
 
 
 async def main():
     # Only the locally served UI can request audio. No wildcard or null origins.
     origins = ["http://127.0.0.1:5173", "http://localhost:5173"]
-    async with serve(handle, "127.0.0.1", 8766, origins=origins, max_size=4096,
+    async with serve(handle, "127.0.0.1", 8766, origins=origins, max_size=256 * 1024,
                      compression=None, ping_interval=10, ping_timeout=10):
         print("Relay listening on 127.0.0.1:8766", flush=True)
         if "--parent" in sys.argv:
