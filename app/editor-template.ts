@@ -65,7 +65,9 @@ export function editorEdits(template: string, answer: string): EditorEdit[] {
 export function editorEditLabel({ start, removed, added }: EditorEdit) {
   if (!removed.length) return `在原第 ${start - 1 || 1} 行${start === 1 ? "前" : "后"}新增 ${added.length} 行`;
   const location = removed.length === 1 ? `原第 ${start} 行` : `原第 ${start}–${start + removed.length - 1} 行`;
-  return added.length ? `删除${location}，从第 ${start} 行处写入 ${added.length} 行` : `删除${location}`;
+  const placeholder = removed.every(line => /^\s*(?:pass|\.\.\.|raise\s+NotImplementedError(?:\(\))?|#\s*(?:TODO|FIXME|待实现|请实现|补全代码).*)?\s*$/iu.test(line));
+  if (placeholder && added.length) return `在${location}的占位处补入 ${added.length} 行`;
+  return added.length ? `${location}与答案有差异，请对照原模板核对 ${added.length} 行代码` : `答案未包含${location}，请保留原模板并核对`;
 }
 
 export function editorLabels(editor: AnswerEditor | undefined, code: string) {

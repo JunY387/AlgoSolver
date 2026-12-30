@@ -534,6 +534,97 @@ test("a later frame cannot overwrite accepted statement blocks or existing edito
   assert.equal(editorCoverage(reviewed, false), "complete");
 });
 
+const entryQuestion = {
+  title: "两数之和", number: "", kind: "algorithm", options: [], summary: "",
+  statement: "给定整数数组 nums 和整数 target，返回相加等于 target 的两个不同下标。",
+  template: "class Solution:\n    def twoSum(self, nums: list[int], target: int) -> list[int]:",
+  editor: { mode: "function", coverage: "complete" },
+};
+const methodBody = [
+  "seen = {}",
+  "for i, n in enumerate(nums):",
+  "    if target - n in seen:",
+  "        return [seen[target - n], i]",
+  "    seen[n] = i",
+  "return []",
+];
+const filledEntry = [entryQuestion.template, ...methodBody.map(line => "        " + line)].join("\n");
+
+async function submitEntry(t, candidates, question = entryQuestion) {
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    const code = candidates[calls.length];
+    calls.push(JSON.parse(init.body));
+    assert.ok(code, "unexpected extra attempt");
+    return modelResponse({ ...question, selectedOptions: [], status: "solved", summary: "查找下标。",
+      statement: "不应覆盖收录的题面", approach: "使用哈希表。", complexity: "O(n)", message: "", code });
+  });
+  const response = await solve(new Request(site + "/api/solve-recognized", {
+    method: "POST", headers: { "content-type": "application/json", "x-openai-key": key }, body: JSON.stringify(question),
+  }));
+  return { response, result: await response.json(), calls };
+}
+
+test("a captured two-line Solution signature is preserved and only the body is added", async t => {
+  for (const extra of ["", "\nprint(Solution().twoSum([2, 7], 9))", "\n    # sample\nif __name__ == '__main__':\n    print('example')"]) {
+    await t.test(extra || "no extra statements", async part => {
+      const { response, result, calls } = await submitEntry(part, [filledEntry + extra]);
+      assert.equal(response.status, 200);
+      assert.equal(calls.length, 1);
+      assert.equal(result.code, filledEntry);
+      assert.equal(result.statement, entryQuestion.statement);
+      assert.equal(result.editor.template, entryQuestion.template);
+      assert.deepEqual(appModule("editor-template.ts").editorLabels(result.editor, result.code), ["在原第 2 行后新增 6 行"]);
+    });
+  }
+});
+
+test("an invalid change to a bare signature retries with the original prompt and reattaches the untouched header", async t => {
+  const { response, result, calls } = await submitEntry(t, [filledEntry.replace("twoSum", "other"), methodBody.join("\n")]);
+  assert.equal(response.status, 200);
+  assert.equal(calls.length, 2);
+  assert.match(calls[1].instructions, /仅返回函数体/);
+  assert.equal(JSON.parse(calls[1].input[0].content[0].text).template, entryQuestion.template);
+  assert.equal(result.code, filledEntry);
+  assert.equal(result.editor.template, entryQuestion.template);
+  assert.equal(result.statement, entryQuestion.statement);
+});
+
+test("body repair preserves literal whitespace and cannot wrap an unrelated declaration or an example", () => {
+  const { emptyPythonEntry, completePythonEntry } = appModule("python-template-guard.ts");
+  const slot = emptyPythonEntry(entryQuestion.template);
+  const body = '    text = """first\nsecond"""\n    return text';
+  assert.equal(completePythonEntry(slot, body, true),
+    entryQuestion.template + '\n        text = """first\nsecond"""\n        return text');
+  for (const wrong of ["print(123)", "def other(x):\n    return x", "class Other:\n    pass"]) {
+    assert.equal(completePythonEntry(slot, wrong, true), wrong);
+  }
+  assert.equal(emptyPythonEntry(filledEntry), undefined);
+  assert.equal(emptyPythonEntry(entryQuestion.template + "\n        pass"), undefined);
+});
+
+test("invalid statements outside the empty method cannot alter the template or leak repair instructions to the user", async t => {
+  const bad = filledEntry + "\n    return [1, 2]";
+  const { response, result, calls } = await submitEntry(t, [bad, bad]);
+  assert.equal(response.status, 502);
+  assert.equal(calls.length, 2);
+  assert.match(result.error, /题面和原代码均已保留/);
+  assert.doesNotMatch(result.error, /删除|原第|多加|修正候选/);
+});
+
+test("existing implementations and real template drivers stay protected, even when they end in print", async t => {
+  const template = filledEntry + "\nprint(Solution().twoSum([2, 7], 9))";
+  const { response, result, calls } = await submitEntry(t, [filledEntry, template], { ...entryQuestion, template });
+  assert.equal(response.status, 200);
+  assert.equal(calls.length, 2);
+  assert.doesNotMatch(calls[1].instructions, /本轮仅修复空函数体/);
+  assert.equal(result.code, template);
+  assert.equal(result.editor.template, template);
+  const { editorLabels } = appModule("editor-template.ts");
+  assert.doesNotMatch(editorLabels(result.editor, filledEntry).join(""), /删除/);
+  assert.match(editorLabels({ ...result.editor, template: entryQuestion.template + "\n        pass" }, filledEntry)[0], /占位处补入/);
+});
+
 test("the solver preserves source text and template code outside marked placeholders", async () => {
   const template = "def answer(n):\n    # TODO: implement\n    pass\n\n\ndef main():\n    print(answer(int(input())))\n\nmain()";
   const answer = template.replace("    # TODO: implement\n    pass", "    return n + 1");

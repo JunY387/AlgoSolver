@@ -190,6 +190,53 @@ function callsNewEntry(statement: PythonStatement, name: string) {
   return body.length === 1 && !body[0].body.length && namedCall.exec(body[0].code)?.[1] === name;
 }
 
+// Only a bare, verified Python entry can be completed from a body alone.
+// Never extract part of an implemented template, a driver or multiple methods.
+export function emptyPythonEntry(template: string) {
+  const root = pythonStatements(template);
+  if (root.length !== 1 || root[0].indent !== 0) return;
+  const outer = root[0];
+  const method = classHeader.test(outer.code);
+  if (method && (!outer.suite || outer.body.length !== 1)) return;
+  const entry = method ? outer.body[0] : outer;
+  if (!functionHeader.test(entry.code) || !hasEmptySuite(entry) || entry.body.length) return;
+  const padding = /^[ \t]*/.exec(entry.raw)![0];
+  return { template, method, padding: padding + (padding.includes("\t") ? "\t" : "    ") };
+}
+
+type EmptyEntry = NonNullable<ReturnType<typeof emptyPythonEntry>>;
+
+export function completePythonEntry(slot: EmptyEntry, candidate: string, bodyOnly: boolean) {
+  if (!candidate.trim()) return candidate;
+  const root = pythonStatements(candidate);
+  if (!candidate.startsWith(slot.template + "\n")) {
+    // A targeted retry requests a dedented body. Do not turn a different
+    // class, entry point or test harness into a nested replacement.
+    const leading = /^[ \t]*/.exec(candidate)![0];
+    if (!bodyOnly || !root.length || !slot.padding.endsWith(leading) ||
+        root.some(row => row.indent !== root[0].indent || declaration.test(row.code) ||
+          scriptGuard.test(row.code) || row.code.startsWith("@") || /^print\s*\(/u.test(row.code))) return candidate;
+    // Indent statements without modifying the data in multi-line strings.
+    const padding = slot.padding.slice(0, slot.padding.length - leading.length);
+    const body = candidate.replace(tokenPattern, (token, offset: number) =>
+      token === "\n" && offset + 1 < candidate.length ? "\n" + padding : token);
+    return slot.template + "\n" + padding + body;
+  }
+
+  // A generated smoke test after a complete function is not part of a
+  // judge-called solution. Only omit a recognizable suffix beyond the
+  // captured prefix. Unknown statements still go through the strict guard.
+  const entry = slot.method ? root[0]?.body[0] : root[0];
+  if (!entry?.body.some(line => line.code)) return candidate;
+  const suffix = [...(slot.method ? root[0].body.slice(1) : []), ...root.slice(1)];
+  const demo = (row: PythonStatement) => !row.code ||
+    (!row.semicolon && !row.body.length && /^(?:print\s*\(|assert\s+)/u.test(row.code));
+  if (!suffix.length || !suffix.every(row => demo(row) || (
+    row.indent === 0 && scriptGuard.exec(row.code)?.[1] === "" && row.body.length && row.body.every(demo)
+  ))) return candidate;
+  return candidate.slice(0, suffix[0].start).trimEnd();
+}
+
 type PythonDefinition = { name: string; scope: string; topLevel: boolean; hasSelf: boolean };
 
 const functionHeader = /^(?:async[ \t]+)?def[ \t]+([_\p{ID_Start}][\p{ID_Continue}]*)[ \t]*\([ \t\n]*(self(?=[ \t\n,:)=]))?/u;
@@ -343,7 +390,7 @@ export function pythonTemplateIssue(template: string, candidate: string, newEntr
       }
       return existing
         ? "请原样保留模板中的第 " + existing.line + " 行，且只在空缺位置实现逻辑。"
-        : "请删除原模板已实现部分中多加的语句。";
+        : "候选答案在允许补写的位置之外新增了语句。只修正候选答案，保留原模板。";
     }
     if (fillEmptySuite && !after.some(statement => statement.code && !stub.test(statement.code))) {
       return "请补全原第 " + owner.line + " 行声明中空缺的代码。";
